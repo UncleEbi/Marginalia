@@ -17,6 +17,8 @@ const annotationFromCloudRow = extractFunction('annotationFromCloudRow');
 const annotationKey = extractFunction('annotationKey');
 const annotationCloudRow = extractFunction('annotationCloudRow');
 const annotationConflictCopy = extractFunction('annotationConflictCopy');
+const compareDuplicateAnnotations = extractFunction('compareDuplicateAnnotations');
+const collapseDuplicateAnnotations = extractFunction('collapseDuplicateAnnotations');
 const syncableRows = extractFunction('syncableRows');
 const planSync = extractFunction('planSync');
 const hasSameConflictCopy = extractFunction('hasSameConflictCopy');
@@ -31,6 +33,8 @@ Object.assign(globalThis, {
   annotationKey,
   annotationCloudRow,
   annotationConflictCopy,
+  compareDuplicateAnnotations,
+  collapseDuplicateAnnotations,
   syncableRows,
   planSync,
   hasSameConflictCopy,
@@ -43,7 +47,7 @@ Object.assign(globalThis, {
 // The same declaration the page uses, minus the IndexedDB side effects.
 const entity = {
   table: 'user_annotations',
-  conflictTarget: 'user_id,book_title,page,sentence_idx,type',
+  conflictTarget: 'user_id,book_title,page,sentence_idx',
   stampedColumns: 'book_title,page,sentence_idx,type,updated_at',
   fields: [['quoteText', ''], ['noteText', ''], ['color', 'amber']],
   key: annotationKey,
@@ -96,11 +100,79 @@ test('a cloud row becomes the local annotation shape with its timestamps', () =>
   assert.equal(annotationFromCloudRow({ page: 1 }), null, 'a row without a book title is ignored');
 });
 
-test('the key matches the table: book, page, sentence and note-versus-highlight', () => {
+test('the key is the location only: book, page and sentence, never the content', () => {
   assert.equal(annotationKey(note()), annotationKey(note({ id: 99, color: 'mint' })));
-  assert.notEqual(annotationKey(note()), annotationKey(note({ noteText: 'litany' })));
+  assert.equal(
+    annotationKey(note()),
+    annotationKey(note({ noteText: 'litany' })),
+    'a highlight and the note it became are the same row'
+  );
   assert.notEqual(annotationKey(note()), annotationKey(note({ page: 3 })));
+  assert.notEqual(annotationKey(note()), annotationKey(note({ sentenceIdx: 4 })));
   assert.equal(annotationKey(null), '');
+});
+
+test('adding or clearing note text updates the same row instead of stranding one', () => {
+  const T1 = Date.parse('2026-01-03T00:00:00.000Z');
+  const T2 = Date.parse('2026-01-04T00:00:00.000Z');
+
+  // The highlight gained a note here, but the account still has the highlight: one key, so the
+  // remote row is replaced in place rather than a second row being inserted under a new identity.
+  const localNoted = note({ id: 5, noteText: 'litany', updatedAt: T2 });
+  const plan = planSync(entity, [localNoted], [cloudRow({ note_text: '', updated_at: '2026-01-04T00:00:00.000Z' })]);
+  assert.equal(plan.toLocal.length + plan.toRemote.length, 1, 'the location has one row, not two');
+  assert.equal(plan.toLocal.length ? plan.toLocal[0].localId : 5, 5, 'the local id is reused');
+
+  // Clearing it again is the same key too, and the pushed label follows the content.
+  const localCleared = note({ id: 6, noteText: '', updatedAt: T2 });
+  const clearedPlan = planSync(entity, [localCleared], [cloudRow({ note_text: 'litany', updated_at: '2026-01-03T00:00:00.000Z' })]);
+  assert.equal(clearedPlan.toRemote.length, 1, 'the cleared note is pushed as an update');
+  assert.equal(annotationCloudRow(clearedPlan.toRemote[0], 'user-1').type, 'highlight');
+
+  // The other direction: a highlight gains text.
+  const notedPlan = planSync(entity, [note({ id: 7, noteText: 'again', updatedAt: T2 })], [cloudRow({ note_text: '', updated_at: '2026-01-03T00:00:00.000Z' })]);
+  assert.equal(notedPlan.toRemote.length, 1);
+  assert.equal(annotationCloudRow(notedPlan.toRemote[0], 'user-1').type, 'note');
+});
+
+test('two rows left at one location collapse to the one that carries the note', async () => {
+  const purged = [];
+  globalThis.purgeAnnotationFromDB = async (id) => { purged.push(id); return true; };
+  try {
+    const stored = [
+      note({ id: 1, noteText: '', updatedAt: Date.parse('2026-01-05T00:00:00.000Z') }),
+      note({ id: 2, noteText: 'kept', updatedAt: Date.parse('2026-01-03T00:00:00.000Z') }),
+      note({ id: 3, page: 9 }),
+      { ...note({ id: 4, noteText: 'a lost version', lastSyncedAt: Date.parse('2026-01-05T00:00:00.000Z') }), conflictOf: 'x', conflictFrom: 'device' }
+    ];
+
+    const kept = await collapseDuplicateAnnotations(stored);
+    assert.deepEqual(purged, [1], 'the highlight the note replaced is dropped');
+    assert.deepEqual(Array.from(kept, (row) => row.id).sort(), [2, 3, 4], 'other locations and conflict copies stay');
+    assert.equal(kept.find((row) => row.id === 2).noteText, 'kept');
+  } finally {
+    delete globalThis.purgeAnnotationFromDB;
+  }
+});
+
+test('a tombstone never wins the collapse over a live row at the same location', async () => {
+  const purged = [];
+  globalThis.purgeAnnotationFromDB = async (id) => { purged.push(id); return true; };
+  try {
+    const kept = await collapseDuplicateAnnotations([
+      note({ id: 7, noteText: '', updatedAt: Date.parse('2026-01-03T00:00:00.000Z') }),
+      note({
+        id: 8,
+        noteText: 'deleted duplicate',
+        updatedAt: Date.parse('2026-01-05T00:00:00.000Z'),
+        deletedAt: Date.parse('2026-01-05T00:00:00.000Z')
+      })
+    ]);
+    assert.deepEqual(purged, [8]);
+    assert.deepEqual(Array.from(kept, (row) => row.id), [7], 'the surviving highlight is not deleted by a stale tombstone');
+  } finally {
+    delete globalThis.purgeAnnotationFromDB;
+  }
 });
 
 test('a remote note this device lacks is pulled', () => {
@@ -253,7 +325,7 @@ test('every missing note is pushed in capped upserts with the session user', asy
     assert.equal(calls[0].rows.length, 2);
     assert.deepEqual(calls[0].rows.map((row) => row.user_id), ['user-1', 'user-1']);
     assert.equal(calls[0].rows[1].type, 'note');
-    assert.equal(calls[0].options.onConflict, 'user_id,book_title,page,sentence_idx,type');
+    assert.equal(calls[0].options.onConflict, 'user_id,book_title,page,sentence_idx');
   } finally {
     delete globalThis.supabaseClient;
   }
@@ -360,7 +432,8 @@ test('both stores run through one engine wired to the real table and key', () =>
   const config = app.slice(app.indexOf('const SYNC_ENTITIES = {'), app.indexOf('async function keepConflictCopies'));
 
   assert.match(config, /table: 'user_annotations'/);
-  assert.match(config, /conflictTarget: 'user_id,book_title,page,sentence_idx,type'/);
+  assert.match(config, /conflictTarget: 'user_id,book_title,page,sentence_idx'/);
+  assert.match(config, /collapseDuplicates: collapseDuplicateAnnotations/, 'legacy duplicate rows are merged locally');
   assert.match(config, /stampedColumns: 'book_title,page,sentence_idx,type,updated_at'/);
   assert.match(config, /buildConflictCopy: annotationConflictCopy/, 'notes keep the losing edit');
   assert.match(config, /  vocabulary: \{/, 'both stores are declared in the same table');

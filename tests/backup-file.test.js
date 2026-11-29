@@ -195,9 +195,11 @@ test('notes from the file replace a stale local copy but keep its id', () => {
   assert.equal(merged[0].noteText, 'litany');
 });
 
-test('a highlight and a note on the same sentence are two entries', () => {
-  const merged = mergeAnnotations([note()], [note({ noteText: 'litany' })]);
-  assert.equal(merged.length, 2);
+test('a highlight and a note on the same sentence are one entry, keyed by location', () => {
+  const merged = mergeAnnotations([note()], [note({ id: 99, noteText: 'litany', updatedAt: T2 })]);
+  assert.equal(merged.length, 1, 'note text is content, not identity');
+  assert.equal(merged[0].noteText, 'litany');
+  assert.equal(merged[0].id, 4, 'the local id is kept');
 });
 
 test('an older note never overwrites the local one', () => {

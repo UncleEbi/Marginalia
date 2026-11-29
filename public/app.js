@@ -1225,14 +1225,14 @@ function mergeBookmarks(existing, incoming) {
   return merged;
 }
 
-// Pure: a note is identified the same way the cloud table is (book, page, sentence, kind), so the
-// same highlight restored twice stays one entry. The newer copy wins but keeps the device id.
+// Pure: a note is identified the same way the cloud table is (book, page, sentence), so the same
+// highlight restored twice stays one entry and adding note text updates it instead of duplicating it.
+// The newer copy wins but keeps the device id.
 function mergeAnnotations(existing, incoming) {
   const keyOf = (ann) => [
     String(ann && ann.bookTitle != null ? ann.bookTitle : ''),
     Math.max(0, Math.floor(Number(ann && ann.page) || 0)),
-    Math.max(0, Math.floor(Number(ann && ann.sentenceIdx) || 0)),
-    ann && ann.noteText ? 'note' : 'highlight'
+    Math.max(0, Math.floor(Number(ann && ann.sentenceIdx) || 0))
   ].join('\u0000');
   const byKey = new Map();
   for (const ann of Array.isArray(existing) ? existing : []) {
@@ -1975,13 +1975,15 @@ function annotationFromCloudRow(row) {
   };
 }
 
+// A note is identified by where it sits in the book, never by its current content. `type` is derived
+// from whether noteText is empty, so keeping it in the key moved a row whenever a highlight gained or
+// lost its note: the upsert inserted the new identity and left the old row stranded on the account.
 function annotationKey(ann) {
   if (!ann || typeof ann.bookTitle !== 'string') return '';
   return [
     ann.bookTitle,
     Math.max(0, Math.floor(Number(ann.page) || 0)),
-    Math.max(0, Math.floor(Number(ann.sentenceIdx) || 0)),
-    ann.noteText ? 'note' : 'highlight'
+    Math.max(0, Math.floor(Number(ann.sentenceIdx) || 0))
   ].join('\u0000');
 }
 
@@ -2088,6 +2090,39 @@ async function purgeVocabularyFromDB(id) {
   }, false);
 }
 
+// A device that ran an older build can hold two rows at one location: the highlight and the note that
+// replaced it. Identity is the location now, so keep the row that carries the note (live beats
+// deleted, then a note with text, then the newest) and drop the other locally. Without this the
+// discarded row would stay dirty forever and never be pushed or settled.
+function compareDuplicateAnnotations(a, b) {
+  const live = (row) => (row && row.deletedAt ? 0 : 1);
+  if (live(a) !== live(b)) return live(b) - live(a);
+  const noted = (row) => (row && row.noteText ? 1 : 0);
+  if (noted(a) !== noted(b)) return noted(b) - noted(a);
+  return (Number(b && b.updatedAt) || 0) - (Number(a && a.updatedAt) || 0);
+}
+
+async function collapseDuplicateAnnotations(stored) {
+  const groups = new Map();
+  for (const row of syncableRows(stored)) {
+    const key = annotationKey(row);
+    if (!key) continue;
+    const list = groups.get(key) || [];
+    list.push(row);
+    groups.set(key, list);
+  }
+  const dropped = new Set();
+  for (const list of groups.values()) {
+    if (list.length < 2) continue;
+    list.sort(compareDuplicateAnnotations);
+    for (const row of list.slice(1)) {
+      if (row.id != null) dropped.add(row.id);
+    }
+  }
+  for (const id of dropped) await purgeAnnotationFromDB(id);
+  return (Array.isArray(stored) ? stored : []).filter((row) => !dropped.has(row.id));
+}
+
 // The two stores as the engine sees them. Vocabulary deliberately keeps no conflict copies: its list
 // is one card per word, so a copy would duplicate the card and the next pull would overwrite it. A
 // losing word edit is last-write-wins only.
@@ -2096,7 +2131,7 @@ const SYNC_ENTITIES = {
     store: 'annotations',
     table: 'user_annotations',
     columns: 'book_title,page,sentence_idx,text,type,color,note_text,created_at,updated_at,deleted_at',
-    conflictTarget: 'user_id,book_title,page,sentence_idx,type',
+    conflictTarget: 'user_id,book_title,page,sentence_idx',
     stampedColumns: 'book_title,page,sentence_idx,type,updated_at',
     fields: [['quoteText', ''], ['noteText', ''], ['color', 'amber']],
     key: annotationKey,
@@ -2109,6 +2144,7 @@ const SYNC_ENTITIES = {
       fromCloud: true
     }),
     purge: purgeAnnotationFromDB,
+    collapseDuplicates: collapseDuplicateAnnotations,
     buildConflictCopy: annotationConflictCopy
   },
   vocabulary: {
@@ -2205,7 +2241,8 @@ async function syncEntity(kind) {
     return empty;
   }
   setSyncOwner(user.id);
-  const stored = await entity.read();
+  let stored = await entity.read();
+  if (entity.collapseDuplicates) stored = await entity.collapseDuplicates(stored);
   const local = syncableRows(stored);
 
   let remoteRows;

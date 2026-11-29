@@ -145,10 +145,11 @@ function fakeSupabase({ annotations = [], vocabulary = [], userId = 'user-1' } =
         upserts.push({ table, rows: list });
         for (const row of list) {
           const stamp = new Date(++serverClock).toISOString();
+          // An annotation is keyed by its location, like the real table's unique index.
           const key = table === 'user_vocabulary'
             ? (r) => r.word
             : table === 'user_annotations'
-              ? (r) => [r.book_title, r.page, r.sentence_idx, r.type].join('|')
+              ? (r) => [r.book_title, r.page, r.sentence_idx].join('|')
               : () => '';
           const existing = tables[table].find((r) => key(r) === key(row));
           const stored = { ...row, updated_at: stamp };
@@ -315,7 +316,7 @@ test('a kept conflict copy is visible in the notes list and never reaches the ac
         createdAt: now - 2 * DAY,
         updatedAt: now,
         lastSyncedAt: now,
-        conflictOf: ['Marginalia Quickstart', 0, 0, 'note'].join('\u0000'),
+        conflictOf: ['Marginalia Quickstart', 0, 0].join('\u0000'),
         conflictFrom: 'device',
         conflictAt: now
       }
@@ -344,6 +345,152 @@ test('a kept conflict copy is visible in the notes list and never reaches the ac
     0,
     'a conflict copy is never pushed'
   );
+});
+
+test('clearing a note and typing it again keeps one local row and one account row', async () => {
+  const now = Date.now();
+  const db = fakeDb({
+    annotations: [
+      {
+        id: 1,
+        bookTitle: 'Dune',
+        page: 0,
+        sentenceIdx: 0,
+        quoteText: 'the sentence',
+        noteText: 'first note',
+        color: 'amber',
+        ownerId: 'user-1',
+        createdAt: now - DAY,
+        updatedAt: now - DAY,
+        lastSyncedAt: now - DAY
+      }
+    ]
+  });
+  const { client, tables } = fakeSupabase({
+    annotations: [
+      {
+        user_id: 'user-1',
+        book_title: 'Dune',
+        page: 0,
+        sentence_idx: 0,
+        text: 'the sentence',
+        type: 'note',
+        color: 'amber',
+        note_text: 'first note',
+        created_at: iso(now - DAY),
+        updated_at: iso(now - DAY),
+        deleted_at: null
+      }
+    ]
+  });
+
+  const dom = setupDom();
+  dom.window.indexedDB = { open: () => db.open() };
+  dom.window.supabase = { createClient: () => client };
+  dom.window.confirm = () => true;
+  dom.window.eval(appJs);
+  await settle();
+
+  const atLocation = () => tables.user_annotations.filter((row) => (
+    row.book_title === 'Dune' && row.page === 0 && row.sentence_idx === 0
+  ));
+  assert.equal(atLocation().length, 1, 'the starting note is one row');
+
+  // Clear the note: the row becomes a highlight, at the same identity.
+  await dom.window.saveAnnotationToDB({
+    id: 1,
+    bookTitle: 'Dune',
+    page: 0,
+    sentenceIdx: 0,
+    quoteText: 'the sentence',
+    noteText: '',
+    color: 'amber'
+  });
+  await settle();
+
+  assert.equal(db.maps.annotations.size, 1, 'the local note became a highlight in place');
+  assert.equal(atLocation().length, 1, 'the account was updated instead of gaining an orphaned note row');
+  assert.equal(atLocation()[0].type, 'highlight');
+  assert.equal(atLocation()[0].note_text, '');
+
+  // Type it again: still the same row on both sides.
+  await dom.window.saveAnnotationToDB({
+    id: 1,
+    bookTitle: 'Dune',
+    page: 0,
+    sentenceIdx: 0,
+    quoteText: 'the sentence',
+    noteText: 'second note',
+    color: 'amber'
+  });
+  await settle();
+
+  assert.equal(db.maps.annotations.size, 1);
+  assert.equal(atLocation().length, 1, 'typing it again updates the same account row');
+  assert.equal(atLocation()[0].type, 'note');
+  assert.equal(atLocation()[0].note_text, 'second note');
+});
+
+test('two rows left at one location by an older build are merged on the device', async () => {
+  const now = Date.now();
+  const db = fakeDb({
+    annotations: [
+      {
+        id: 1,
+        bookTitle: 'Dune',
+        page: 4,
+        sentenceIdx: 0,
+        quoteText: 'the sentence',
+        noteText: '',
+        color: 'amber',
+        ownerId: 'user-1',
+        createdAt: now - 2 * DAY,
+        updatedAt: now - DAY,
+        lastSyncedAt: now - DAY
+      },
+      {
+        id: 2,
+        bookTitle: 'Dune',
+        page: 4,
+        sentenceIdx: 0,
+        quoteText: 'the sentence',
+        noteText: 'the note that replaced the highlight',
+        color: 'amber',
+        ownerId: 'user-1',
+        createdAt: now - DAY,
+        updatedAt: now - DAY,
+        lastSyncedAt: now - DAY
+      }
+    ]
+  });
+  const { client, tables } = fakeSupabase({
+    annotations: [
+      {
+        user_id: 'user-1',
+        book_title: 'Dune',
+        page: 4,
+        sentence_idx: 0,
+        text: 'the sentence',
+        type: 'note',
+        color: 'amber',
+        note_text: 'the note that replaced the highlight',
+        created_at: iso(now - DAY),
+        updated_at: iso(now - DAY),
+        deleted_at: null
+      }
+    ]
+  });
+
+  const dom = setupDom();
+  dom.window.indexedDB = { open: () => db.open() };
+  dom.window.supabase = { createClient: () => client };
+  dom.window.confirm = () => true;
+  dom.window.eval(appJs);
+  await settle();
+
+  assert.equal(db.maps.annotations.size, 1, 'the duplicate highlight was dropped locally');
+  assert.equal(db.maps.annotations.get(2).noteText, 'the note that replaced the highlight', 'the text was kept');
+  assert.equal(tables.user_annotations.length, 1, 'the account keeps one row at the location');
 });
 
 test('a tombstone both devices agree on is dropped instead of waiting forever', async () => {
