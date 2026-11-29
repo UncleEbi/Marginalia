@@ -2558,7 +2558,7 @@ let bookPages = [
   [
     "Tap Play in the bottom dock to listen with synchronized word-by-word karaoke highlighting.",
     "Tap the floating Voice Pill above the page (or open Options) to switch between Browser Native voices, Studio (On-Device) Kokoro neural voices running in the background, or cloud ElevenLabs and OpenAI Audio with your quota or personal API keys.",
-    "Cached neural audio replays with zero extra credits, and the player dock lets you adjust speed (0.8x to 2.0x), jump 15 seconds forward or back, control volume, or set a Sleep Timer by minutes or end of chapter.",
+    "Cached neural audio replays with zero extra credits, and the player dock lets you adjust speed (0.8x to 1.6x), jump 15 seconds forward or back, control volume, or set a Sleep Timer by minutes or end of chapter.",
     "Lock your screen or use Bluetooth headphones: single-tap Next or Previous skips sentences, and double-tap Next to drop a bookmark at your exact sentence."
   ],
   [
@@ -2604,7 +2604,9 @@ let currentSentenceIdx = 0;
 let isPlaying = false;
 let activeEngine = 'browser';
 let playbackSpeed = 1.0;
-const speedSteps = [0.8, 1.0, 1.2, 1.5, 1.8, 2.0];
+// The top of the ramp stays gentle on purpose. The old 1.5 -> 1.8 -> 2.0 tail made both browser
+// voices and the neural ones run together and become hard to follow, so the top preset is 1.6x.
+const speedSteps = [0.8, 1.0, 1.2, 1.4, 1.6];
 
 let highlightMode = localStorage.getItem('marginalia_highlight_mode') || 'word';
 let learnedCadenceMultiplier = 1.0;
