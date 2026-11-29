@@ -6816,7 +6816,9 @@ function getWasmTtsWorker() {
           const why = msg.reason && msg.reason !== 'webgpu-ready' ? ` — ${msg.reason}` : '';
           studioPerf.backend = 'kokoro-worker';
           studioPerf.device = `${msg.device}/${msg.dtype}`;
-          console.info(`[Studio voice] ${msg.device} backend (${msg.dtype})${why}`);
+          studioPerf.threads = Number(msg.threads) || 1;
+          const threads = studioPerf.threads > 1 ? `, ${studioPerf.threads} threads` : ', single-threaded';
+          console.info(`[Studio voice] ${msg.device} backend (${msg.dtype})${threads}${why}`);
           return;
         }
         // Warm-up finished: the model is in memory, so the next Play only has to synthesize - and
@@ -6837,11 +6839,10 @@ function getWasmTtsWorker() {
         if (msg.type === 'chunk') {
           const entry = wasmWorkerPending.get(msg.id);
           if (!entry) return;
-          // Time each clause from the previous arrival: when the queue runs dry this is exactly the
-          // silence the reader hears, and it is the number worth comparing across devices.
+          // The worker times the inference it just ran; an arrival delta would also include any time
+          // the job spent queued, which is latency rather than throughput. `firstAudioMs` stays the
+          // reader's wait, measured here because only the page sees the arrival.
           const arrivedAt = studioNow();
-          const chunkSynthMs = arrivedAt - (entry.lastChunkAt || entry.queuedAt || arrivedAt);
-          entry.lastChunkAt = arrivedAt;
           if (entry.firstAudioMs == null) entry.firstAudioMs = arrivedAt - (entry.queuedAt || arrivedAt);
           const chunk = {
             index: msg.index,
@@ -6850,7 +6851,7 @@ function getWasmTtsWorker() {
             pcm: new Float32Array(msg.pcmBuffer),
             sampleRate: msg.sampleRate || 24000,
             final: Boolean(msg.final),
-            synthMs: Math.round(chunkSynthMs)
+            synthMs: msg.synthMs
           };
           if (!entry.stream) entry.stream = { chunks: [], done: false, onChunk: null, nextIndex: 1, speed: entry.speed || 1 };
           entry.stream.chunks.push(chunk);
@@ -6872,7 +6873,6 @@ function getWasmTtsWorker() {
           wasmWorkerPending.delete(msg.id);
           // Record the whole sentence before the stitch work, which is off the playback path but
           // not free: a statement that hides a 200 ms join overstates how unnoticed synthesis is.
-          const streamDoneAt = studioNow();
           let streamAudioMs = 0;
           pending.stream.chunks.forEach((c) => {
             if (c && c.pcm) streamAudioMs += (c.pcm.length / (c.sampleRate || 24000)) * 1000;
@@ -6882,7 +6882,9 @@ function getWasmTtsWorker() {
             chars: (pending.text || '').length,
             clauses: pending.stream.chunks.length,
             clauseMs: pending.stream.chunks.map((c) => (c ? c.synthMs : 0)),
-            synthMs: streamDoneAt - (pending.queuedAt || streamDoneAt),
+            // The worker totals its own clauses; queuedMs is the wait before the first of them ran.
+            synthMs: msg.synthMs,
+            waitMs: msg.queuedMs,
             audioMs: streamAudioMs,
             firstAudioMs: pending.firstAudioMs,
             speed: pending.speed || 1
@@ -6911,7 +6913,9 @@ function getWasmTtsWorker() {
           noteStudioSynth({
             backend: 'kokoro-worker',
             chars: (pending.text || '').length,
-            synthMs: studioNow() - (pending.queuedAt || studioNow()),
+            clauseMs: [msg.synthMs],
+            synthMs: msg.synthMs,
+            waitMs: msg.queuedMs,
             audioMs: (pcm.length / rate) * 1000,
             speed: pending.speed || 1
           });
@@ -7095,18 +7099,45 @@ function wasmQueuedSeconds(currentTime, scheduledEndTime) {
 // a fast device bigger clauses mean fewer joins and no audible difference. Both follow the measured
 // real-time factor, not the device name.
 const WASM_CHUNK_CHARS = { fast: 80, steady: 60, slow: 40 };
-const WASM_LEAD_SECONDS = { fast: WASM_AHEAD_SECONDS, steady: 9, slow: 14 };
+// How many sentences may be synthesized further ahead than the one playing. On a device that is
+// slower than real time every speculative sentence is work the reader will sit behind after a skip,
+// so it gets none; only spare synthesis time buys a lookahead.
+const WASM_LEAD_LOOKAHEAD = { fast: 2, steady: 1, slow: 0 };
+const WASM_MAX_LEAD_SECONDS = 14;
+
+// Synthesis produces 1/rtf seconds of audio per wall second while playback consumes one, so the
+// spare rate is 1/rtf - 1. Spending a fixed 6 s of that on a lead would queue more audio than a slow
+// device can ever fill; scaling it by the spare rate means the queue only grows when it can.
+function studioLeadSeconds(rtf) {
+  const spare = (1 / rtf) - 1;
+  return Math.max(0, Math.min(WASM_MAX_LEAD_SECONDS, Math.round(spare * WASM_AHEAD_SECONDS)));
+}
+
 function studioChunkPlan(summary) {
   const measured = summary || (typeof studioPerfSummary === 'function' ? studioPerfSummary() : null);
   const samples = (measured && measured.samples) || 0;
   const rtf = measured && measured.rtf ? measured.rtf.median : null;
   // No measurements yet: the original fixed plan, so the opening sentences are unaffected.
-  if (!samples || rtf == null || !Number.isFinite(rtf)) {
-    return { maxChars: WASM_CHUNK_CHARS.fast, leadSeconds: WASM_LEAD_SECONDS.fast, tier: 'fast' };
+  if (!samples || rtf == null || !Number.isFinite(rtf) || rtf <= 0) {
+    return { maxChars: WASM_CHUNK_CHARS.fast, leadSeconds: WASM_AHEAD_SECONDS, lookahead: 1, tier: 'fast' };
   }
-  if (rtf >= 1) return { maxChars: WASM_CHUNK_CHARS.slow, leadSeconds: WASM_LEAD_SECONDS.slow, tier: 'slow' };
-  if (rtf >= 0.6) return { maxChars: WASM_CHUNK_CHARS.steady, leadSeconds: WASM_LEAD_SECONDS.steady, tier: 'steady' };
-  return { maxChars: WASM_CHUNK_CHARS.fast, leadSeconds: WASM_LEAD_SECONDS.fast, tier: 'fast' };
+  if (rtf >= 1) {
+    return { maxChars: WASM_CHUNK_CHARS.slow, leadSeconds: 0, lookahead: WASM_LEAD_LOOKAHEAD.slow, tier: 'slow' };
+  }
+  if (rtf >= 0.6) {
+    return {
+      maxChars: WASM_CHUNK_CHARS.steady,
+      leadSeconds: studioLeadSeconds(rtf),
+      lookahead: WASM_LEAD_LOOKAHEAD.steady,
+      tier: 'steady'
+    };
+  }
+  return {
+    maxChars: WASM_CHUNK_CHARS.fast,
+    leadSeconds: studioLeadSeconds(rtf),
+    lookahead: WASM_LEAD_LOOKAHEAD.fast,
+    tier: 'fast'
+  };
 }
 
 // --- Studio synthesis instrumentation --------------------------------------
@@ -7117,7 +7148,7 @@ function studioChunkPlan(summary) {
 // Read them with window.marginaliaStudioStats(); log one line per sentence with
 // window.marginaliaStudioStats.verbose(true), which survives a reload (handy on a phone).
 const STUDIO_PERF_SAMPLES = 60;
-const studioPerf = { samples: [], backend: 'unknown', device: '' };
+const studioPerf = { samples: [], backend: 'unknown', device: '', threads: 1 };
 
 function studioNow() {
   return (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
@@ -7136,8 +7167,10 @@ function noteStudioSynth(sample) {
     device: studioPerf.device || '',
     chars: sample.chars || 0,
     clauses: sample.clauses || 1,
-    clauseMs: sample.clauseMs || null,
+    clauseMs: Array.isArray(sample.clauseMs) ? sample.clauseMs.map((ms) => Math.round(Number(ms) || 0)) : null,
     synthMs: Math.round(sample.synthMs),
+    // Queue wait is reported separately: it is what the reader waited, not what the model cost.
+    waitMs: Number.isFinite(sample.waitMs) ? Math.round(sample.waitMs) : null,
     audioMs: Math.round(sample.audioMs),
     firstAudioMs: Number.isFinite(sample.firstAudioMs) ? Math.round(sample.firstAudioMs) : null,
     speed: sample.speed || 1,
@@ -7150,7 +7183,8 @@ function noteStudioSynth(sample) {
     console.info(
       `[Studio perf] ${entry.backend}${entry.device ? ` (${entry.device})` : ''}: ${entry.chars} chars,` +
       ` ${entry.clauses} clause(s), synth ${entry.synthMs}ms for ${entry.audioMs}ms audio, rtf ${entry.rtf}` +
-      (entry.firstAudioMs == null ? '' : `, first clause after ${entry.firstAudioMs}ms`)
+      (entry.waitMs == null ? '' : `, ${entry.waitMs}ms queued`) +
+      (entry.firstAudioMs == null ? '' : `, first audio after ${entry.firstAudioMs}ms`)
     );
   }
   return entry;
@@ -7165,6 +7199,9 @@ function studioPerfSummary() {
   };
   const rtfs = samples.map((s) => s.rtf);
   const firsts = samples.filter((s) => s.firstAudioMs != null).map((s) => s.firstAudioMs);
+  const waits = samples.filter((s) => s.waitMs != null).map((s) => s.waitMs);
+  // The first clause is the first entry of the breakdown; a second field would only repeat it.
+  const firstClauses = samples.filter((s) => s.clauseMs && s.clauseMs.length).map((s) => s.clauseMs[0]);
   return {
     backend: studioPerf.backend,
     device: studioPerf.device,
@@ -7172,6 +7209,9 @@ function studioPerfSummary() {
     // Under 1 the queue grows ahead of the reader; at or above 1 it drains, and a long read gaps.
     rtf: { median: percentile(rtfs, 0.5), p95: percentile(rtfs, 0.95), worst: rtfs.length ? Math.max(...rtfs) : null },
     firstAudioMs: { median: percentile(firsts, 0.5), worst: firsts.length ? Math.max(...firsts) : null },
+    // Time spent behind other sentences before the first inference, and the first inference itself.
+    waitMs: { median: percentile(waits, 0.5), worst: waits.length ? Math.max(...waits) : null },
+    firstClauseMs: { median: percentile(firstClauses, 0.5), worst: firstClauses.length ? Math.max(...firstClauses) : null },
     slowerThanRealTime: rtfs.filter((r) => r >= 1).length,
     slowest: [...samples].sort((a, b) => b.rtf - a.rtf).slice(0, 3)
   };
@@ -7200,6 +7240,8 @@ function studioStatsSnapshot() {
     voice: typeof wasmCacheVoiceId === 'function' ? wasmCacheVoiceId() : '',
     speed: typeof playbackSpeed !== 'undefined' ? playbackSpeed : 1,
     modelVersion: typeof STUDIO_MODEL_VERSION !== 'undefined' ? STUDIO_MODEL_VERSION : '',
+    // 1 means the browser could not cross-origin isolate the page, so ORT ran on one thread.
+    ortThreads: studioPerf.threads || 1,
     ...studioPerfSummary()
   };
 }
@@ -8311,9 +8353,12 @@ async function scheduleNextWasmChunkBackToBack(audioCtx, sessionAtStart) {
   // measurement, so the batch does not change shape halfway through.
   const plan = studioChunkPlan();
   while (nextPos) {
-    // Always keep one sentence ahead, as before, then top up while the queue is thinner than the
-    // target lead. The check is skipped on the first pass so a long sentence does not lose its
-    // lookahead just because its own audio already covers the target.
+    // `lookahead` caps how many sentences may be prepared beyond the one playing, and `leadSeconds`
+    // caps how much audio may sit ahead of the playhead. Both come from the measured real-time
+    // factor: a device that cannot synthesize faster than it plays gets neither, so a skip never
+    // leaves the reader queued behind sentences they are not hearing. On a fast device the lead
+    // still fills the queue; on a slow one the worker only ever prepares what is being read.
+    if (scheduled >= plan.lookahead) break;
     if (scheduled > 0 && wasmQueuedSeconds(audioCtx.currentTime, wasmScheduledEndTime) >= plan.leadSeconds) break;
     const schedKey = `${nextPos.page}:${nextPos.sentenceIdx}:${sessionAtStart}`;
     // Already queued by an earlier top-up. It holds its own slot at the end of wasmScheduledEndTime,

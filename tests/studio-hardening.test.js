@@ -224,36 +224,60 @@ test('the failure message distinguishes a missing download from an offline playb
 
 globalThis.WASM_AHEAD_SECONDS = 6;
 globalThis.WASM_CHUNK_CHARS = { fast: 80, steady: 60, slow: 40 };
-globalThis.WASM_LEAD_SECONDS = { fast: 6, steady: 9, slow: 14 };
+globalThis.WASM_LEAD_LOOKAHEAD = { fast: 2, steady: 1, slow: 0 };
+globalThis.WASM_MAX_LEAD_SECONDS = 14;
 globalThis.studioPerfSummary = () => ({ samples: 0, rtf: { median: null } });
 const studioChunkPlan = extractFunction('studioChunkPlan');
+const studioLeadSeconds = extractFunction('studioLeadSeconds');
+globalThis.studioLeadSeconds = studioLeadSeconds;
 
 test('the lead and clause size follow the measured real-time factor', () => {
   assert.deepEqual(
     studioChunkPlan({ samples: 0, rtf: { median: null } }),
-    { maxChars: 80, leadSeconds: 6, tier: 'fast' },
+    { maxChars: 80, leadSeconds: 6, lookahead: 1, tier: 'fast' },
     'no measurements keeps the original fixed plan'
   );
 
   const fast = studioChunkPlan({ samples: 5, rtf: { median: 0.25 } });
-  assert.deepEqual(fast, { maxChars: 80, leadSeconds: 6, tier: 'fast' }, 'a fast device keeps long clauses');
+  assert.deepEqual(
+    fast,
+    { maxChars: 80, leadSeconds: 14, lookahead: 2, tier: 'fast' },
+    'a fast device keeps long clauses and may prepare two sentences ahead'
+  );
 
   const steady = studioChunkPlan({ samples: 5, rtf: { median: 0.7 } });
-  assert.deepEqual(steady, { maxChars: 60, leadSeconds: 9, tier: 'steady' }, 'a device near real time gets shorter clauses');
+  assert.deepEqual(
+    steady,
+    { maxChars: 60, leadSeconds: 3, lookahead: 1, tier: 'steady' },
+    'near real time the spare capacity buys a three-second lead and one sentence ahead'
+  );
 
   const slow = studioChunkPlan({ samples: 5, rtf: { median: 1.4 } });
   assert.deepEqual(
     slow,
-    { maxChars: 40, leadSeconds: 14, tier: 'slow' },
-    'synthesis that cannot keep up starts speaking sooner and keeps a deeper queue'
+    { maxChars: 40, leadSeconds: 0, lookahead: 0, tier: 'slow' },
+    'synthesis that cannot keep up prepares nothing beyond the sentence being read'
   );
   assert.equal(studioChunkPlan({ samples: 5, rtf: { median: 1 } }).tier, 'slow', 'exactly real time is already a drain');
+});
+
+test('the lead is a function of the spare synthesis rate, not a fixed constant', () => {
+  assert.equal(studioLeadSeconds(1), 0, 'at real time there is no spare time to build a lead');
+  assert.equal(studioLeadSeconds(2), 0, 'below real time it is negative and clamps to none');
+  assert.ok(studioLeadSeconds(0.5) > studioLeadSeconds(0.8), 'a faster device may run further ahead');
+  assert.equal(studioLeadSeconds(0.25), 14, 'the lead is capped so it cannot grow without bound');
+  assert.equal(
+    studioChunkPlan({ samples: 5, rtf: { median: 1 } }).lookahead,
+    0,
+    'a draining queue gets no speculative sentences'
+  );
 });
 
 test('the queue and the worker both take the adaptive plan', () => {
   const app = appSource();
   assert.match(app, /const plan = studioChunkPlan\(\);/, 'the fill reads one plan per pass');
   assert.match(app, />= plan\.leadSeconds\) break;/, 'the lead is the adaptive target');
+  assert.match(app, /scheduled >= plan\.lookahead\) break;/, 'the sentence lookahead is adaptive too');
   assert.match(app, /maxChars: studioChunkPlan\(\)\.maxChars,/, 'the clause size travels with the job');
 
   const worker = workerSource();

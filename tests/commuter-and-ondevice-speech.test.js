@@ -316,7 +316,7 @@ test('Studio bakes the reading speed into synthesis and schedules buffers in rea
   );
 });
 
-test('Studio synthesis lead is measured in seconds, so 2x queues more sentences than 1x', () => {
+test('Studio synthesis lead is measured in seconds and capped by the measured factor', () => {
   const appSrc = readFileSync(fileURLToPath(new URL('../public/app.js', import.meta.url)), 'utf8');
   const target = Number((appSrc.match(/WASM_AHEAD_SECONDS = ([\d.]+)/) || [])[1]);
   assert.ok(target > 0, 'WASM_AHEAD_SECONDS must be a positive number of seconds');
@@ -328,33 +328,21 @@ test('Studio synthesis lead is measured in seconds, so 2x queues more sentences 
     /wasmQueuedSeconds\(audioCtx\.currentTime, wasmScheduledEndTime\) >= plan\.leadSeconds\) break;/,
     'the lead has to be compared in seconds, not sentences'
   );
+  // A sentence lookahead is only affordable when synthesis outruns playback; the cap is measured,
+  // not the old unconditional "one sentence ahead".
+  assert.match(appSrc, /scheduled >= plan\.lookahead\) break;/, 'the sentence lookahead is capped first');
   assert.match(
     appSrc,
-    /WASM_LEAD_SECONDS = \{ fast: WASM_AHEAD_SECONDS/,
-    'the default (no measurements yet) lead stays the original target'
+    /const WASM_LEAD_LOOKAHEAD = \{ fast: 2, steady: 1, slow: 0 \};/,
+    'a device at or below real time gets no speculative sentences'
   );
-  assert.match(appSrc, /let scheduled = 0;/, 'the first lookahead stays unconditional');
-
-  // Simulate the production loop: the sentence playing is already scheduled, one more sentence is
-  // always queued ahead of it, and further sentences are added until the scheduled audio reaches the
-  // target. The lookahead count is what changes with speed, not the lead in seconds.
-  const simulate = (clipSeconds) => {
-    let end = clipSeconds;
-    let lookahead = 0;
-    while (lookahead < 50) {
-      if (lookahead > 0 && queuedSeconds(0, end) >= target) break;
-      end += clipSeconds;
-      lookahead++;
-    }
-    return { lookahead, leadSeconds: queuedSeconds(0, end) };
-  };
-
-  const at1x = simulate(5); // a sentence that takes 5s to read at 1x
-  const at2x = simulate(2.5); // the same sentence at 2x: half the audio
-
-  assert.ok(queuedSeconds(0, 2.5) < target, 'one sentence at 2x on its own is thinner than the target lead');
-  assert.ok(at1x.leadSeconds >= target && at2x.leadSeconds >= target, 'both speeds hold the lead in seconds');
-  assert.ok(at2x.lookahead > at1x.lookahead, 'the shorter 2x clips need more sentences queued for the same lead');
+  assert.match(appSrc, /leadSeconds: studioLeadSeconds\(rtf\)/, 'the lead comes from the measured factor');
+  assert.match(
+    appSrc,
+    /leadSeconds: WASM_AHEAD_SECONDS, lookahead: 1/,
+    'no measurements yet keeps the original lead'
+  );
+  assert.ok(queuedSeconds(0, target) >= target, 'the lead is still measured in seconds');
 });
 
 test('encodeMonoWavBuffer and extractWavPcm round-trip 24000Hz Kokoro PCM cleanly', () => {

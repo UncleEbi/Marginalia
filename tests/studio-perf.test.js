@@ -55,6 +55,57 @@ test('the recorder keeps a bounded window so it can stay switched on', () => {
   assert.equal(studioPerfSummary().rtf.worst, 0.17, 'the newest samples survive, not the oldest');
 });
 
+test('queue wait is reported separately instead of inflating the real-time factor', () => {
+  reset();
+  const entry = noteStudioSynth({
+    backend: 'kokoro-worker',
+    audioMs: 2000,
+    synthMs: 500,
+    waitMs: 42000,
+    firstAudioMs: 42500,
+    clauseMs: [500, 480]
+  });
+  assert.equal(entry.rtf, 0.25, 'the factor is inference time over audio, not time spent queued');
+  assert.equal(entry.waitMs, 42000, 'the reader wait is kept, but labelled');
+  assert.deepEqual(entry.clauseMs, [500, 480], 'per-clause inference is kept as reported');
+
+  const summary = studioPerfSummary();
+  assert.equal(summary.rtf.median, 0.25);
+  assert.equal(summary.waitMs.median, 42000);
+  assert.equal(summary.firstClauseMs.median, 500, 'the first clause is the first entry of the breakdown');
+});
+
+test('the WASM runtime gets every core the browser can isolate', () => {
+  const worker = readFileSync(fileURLToPath(new URL('../public/tts-worker.js', import.meta.url)), 'utf8');
+  assert.match(worker, /self\.crossOriginIsolated/, 'ORT drops to one thread unless the page is isolated');
+  assert.match(worker, /wasm\.numThreads = threads/, 'the runtime is told how many threads to use');
+  assert.match(worker, /wasm\.proxy = false/, 'no extra ORT proxy worker inside the existing worker');
+  assert.match(worker, /reason: backendReason,\s*\n\s*threads/, 'the chosen thread count is reported with the backend');
+
+  const vercel = JSON.parse(readFileSync(fileURLToPath(new URL('../vercel.json', import.meta.url)), 'utf8'));
+  const headers = vercel.headers.find((entry) => entry.source === '/(.*)').headers;
+  const byKey = Object.fromEntries(headers.map((entry) => [entry.key, entry.value]));
+  assert.equal(byKey['Cross-Origin-Opener-Policy'], 'same-origin');
+  assert.equal(
+    byKey['Cross-Origin-Embedder-Policy'],
+    'credentialless',
+    'isolation without requiring CORP on every remote image and font'
+  );
+});
+
+test('the worker measures inference and the page records that measurement', () => {
+  const worker = readFileSync(fileURLToPath(new URL('../public/tts-worker.js', import.meta.url)), 'utf8');
+  assert.match(worker, /const startedAt = nowMs\(\);/, 'each generate call is timed where it runs');
+  assert.match(worker, /synthMs,\n\s*final: i === parts\.length - 1/, 'each clause carries its own inference time');
+  assert.match(worker, /synthMs: out\.synthMs,\n\s*queuedMs/, 'the job result carries the total and the wait once');
+  assert.match(worker, /enqueuedAt: nowMs\(\)/, 'queue wait is timed from enqueue');
+
+  const src = appSource();
+  assert.match(src, /synthMs: msg\.synthMs,/, 'the page records the worker measurement, not an arrival delta');
+  assert.match(src, /waitMs: msg\.queuedMs,/, 'the wait stays a separate field');
+  assert.doesNotMatch(src, /lastChunkAt/, 'no arrival-delta fallback to mix wait into inference');
+});
+
 test('first-clause latency is summarised only for the sentences that reported one', () => {
   reset();
   noteStudioSynth({ audioMs: 1000, synthMs: 200, firstAudioMs: 300 });

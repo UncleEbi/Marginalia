@@ -32,6 +32,10 @@ function connectionLimit() {
   return null;
 }
 
+// Synthesis time must be measured where the inference happens: the page can only see when a chunk
+// arrives, which also includes whatever the job waited behind in this queue.
+const nowMs = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
+
 let activeBackend = WASM_BACKEND;
 let ttsPromise = null;
 let activeSessionId = 0;
@@ -137,12 +141,33 @@ async function chooseBackend() {
   }
 }
 
+// The single biggest lever on a WASM device. ONNX Runtime can only use threads when the page is
+// cross-origin isolated (SharedArrayBuffer); without it every inference runs on one core, and the
+// difference on a phone is a multiple, not a few percent. `vercel.json` sends COOP/COEP for this
+// reason. Where a browser cannot isolate (older Safari), ORT stays single-threaded and nothing breaks.
+function wasmThreadCount() {
+  if (typeof self === 'undefined' || !self.crossOriginIsolated) return 1;
+  const cores = (typeof navigator !== 'undefined' && Number(navigator.hardwareConcurrency)) || 4;
+  return Math.max(1, Math.min(4, cores));
+}
+
+function configureWasmRuntime(env) {
+  const wasm = env && env.backends && env.backends.onnx && env.backends.onnx.wasm;
+  const threads = wasmThreadCount();
+  if (!wasm) return threads;
+  wasm.numThreads = threads;
+  // This code already runs in a dedicated worker; an ORT proxy worker only adds a hop.
+  wasm.proxy = false;
+  return threads;
+}
+
 async function getTts() {
   if (!ttsPromise) {
     ttsPromise = (async () => {
       self.postMessage({ type: 'progress', stage: 'downloading', pct: 0 });
       downloadProgress.clear(); // a failed GPU start must not leave stale byte counts behind
-      const { KokoroTTS } = await import(KOKORO_CDN_URL);
+      const { KokoroTTS, env } = await import(KOKORO_CDN_URL);
+      const threads = configureWasmRuntime(env);
       const load = (backend) => KokoroTTS.from_pretrained(KOKORO_MODEL_ID, {
         device: backend.device,
         dtype: backend.dtype,
@@ -167,7 +192,8 @@ async function getTts() {
         type: 'backend',
         device: activeBackend.device,
         dtype: activeBackend.dtype,
-        reason: backendReason
+        reason: backendReason,
+        threads
       });
       return tts;
     })().catch((err) => {
@@ -188,18 +214,25 @@ async function synthesizeSegments(tts, text, voice, speed, emit, isCancelled, ma
   if (parts.length === 0) return { pcm: new Float32Array(0), sampleRate: 24000 };
 
   if (parts.length === 1) {
+    const startedAt = nowMs();
     const out = await tts.generate(parts[0], { voice, speed });
+    const synthMs = Math.max(0, nowMs() - startedAt);
     const raw = out && (out.audio || out.data);
     return {
       pcm: raw ? Float32Array.from(raw) : new Float32Array(0),
-      sampleRate: (out && out.sampling_rate) || 24000
+      sampleRate: (out && out.sampling_rate) || 24000,
+      synthMs
     };
   }
 
   let sampleRate = 24000;
+  let synthTotalMs = 0;
   for (let i = 0; i < parts.length; i++) {
     if (isCancelled()) return { cancelled: true };
+    const startedAt = nowMs();
     const out = await tts.generate(parts[i], { voice, speed });
+    const synthMs = Math.max(0, nowMs() - startedAt);
+    synthTotalMs += synthMs;
     if (out && out.sampling_rate) sampleRate = out.sampling_rate;
     // Synthesizing can outlive the request that asked for it: stop before emitting stale audio.
     if (isCancelled()) return { cancelled: true };
@@ -217,10 +250,12 @@ async function synthesizeSegments(tts, text, voice, speed, emit, isCancelled, ma
       text: parts[i],
       pcm,
       sampleRate,
+      // Inference time for this clause only: the queue wait is reported once, with the result.
+      synthMs,
       final: i === parts.length - 1
     });
   }
-  return { streamed: true, sampleRate };
+  return { streamed: true, sampleRate, synthMs: synthTotalMs };
 }
 
 async function drainQueue() {
@@ -254,6 +289,7 @@ async function drainQueue() {
         }
 
         self.postMessage({ type: 'progress', stage: 'synthesizing' });
+        const queuedMs = Math.max(0, nowMs() - (job.enqueuedAt || nowMs()));
         const out = await synthesizeSegments(
           tts,
           job.text,
@@ -285,11 +321,25 @@ async function drainQueue() {
           continue;
         }
         if (out.streamed) {
-          self.postMessage({ type: 'result', id: job.id, streamed: true, sampleRate: out.sampleRate });
+          self.postMessage({
+            type: 'result',
+            id: job.id,
+            streamed: true,
+            sampleRate: out.sampleRate,
+            synthMs: out.synthMs,
+            queuedMs
+          });
           continue;
         }
         self.postMessage(
-          { type: 'result', id: job.id, pcmBuffer: out.pcm.buffer, sampleRate: out.sampleRate },
+          {
+            type: 'result',
+            id: job.id,
+            pcmBuffer: out.pcm.buffer,
+            sampleRate: out.sampleRate,
+            synthMs: out.synthMs,
+            queuedMs
+          },
           [out.pcm.buffer]
         );
       } catch (err) {
@@ -327,7 +377,8 @@ self.addEventListener('message', (e) => {
       id: null,
       type: 'warmup',
       voice: msg.voice || 'af_heart',
-      sessionId: activeSessionId
+      sessionId: activeSessionId,
+      enqueuedAt: nowMs()
     });
     drainQueue();
     return;
@@ -342,7 +393,8 @@ self.addEventListener('message', (e) => {
       // The page sizes clauses from its measured real-time factor; 80 is the long-standing default.
       maxChars: Number(msg.maxChars) > 0 ? Number(msg.maxChars) : 80,
       sessionId: typeof msg.sessionId === 'number' ? msg.sessionId : activeSessionId,
-      priority: msg.priority === 'high' ? 0 : 1
+      priority: msg.priority === 'high' ? 0 : 1,
+      enqueuedAt: nowMs()
     };
     if (job.priority === 0) {
       // Insert active-sentence requests ahead of background preloads
