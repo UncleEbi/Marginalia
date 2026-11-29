@@ -602,3 +602,81 @@ test('an account switch during the pull aborts the write instead of re-filing th
   assert.equal(applied.length, 1, 'the aborted sync did not poison the next one');
   assert.equal(applied[0].ownerId, 'user-1');
 });
+
+test('a database without the location index fails loudly and names the migration to apply', async () => {
+  const now = Date.now();
+  const db = fakeDb({
+    annotations: [
+      {
+        id: 1,
+        bookTitle: 'Dune',
+        page: 0,
+        sentenceIdx: 0,
+        quoteText: 'the sentence',
+        noteText: '',
+        color: 'amber',
+        ownerId: 'user-1',
+        createdAt: now - DAY,
+        updatedAt: now - DAY,
+        lastSyncedAt: 0
+      }
+    ]
+  });
+  const base = fakeSupabase();
+  const attempts = [];
+  const client = {
+    auth: base.client.auth,
+    from(table) {
+      const query = base.client.from(table);
+      if (table === 'user_annotations') {
+        // PostgREST's answer when onConflict has no matching unique constraint or index: a client
+        // shipped before 20261129_annotation_identity.sql hits exactly this.
+        query.upsert = (_rows, options) => {
+          attempts.push(options && options.onConflict);
+          return {
+            select: async () => ({
+              data: null,
+              error: {
+                code: '42P10',
+                message: 'there is no unique or exclusion constraint matching the ON CONFLICT specification'
+              }
+            })
+          };
+        };
+      }
+      return query;
+    }
+  };
+
+  const dom = setupDom();
+  dom.window.indexedDB = { open: () => db.open() };
+  dom.window.supabase = { createClient: () => client };
+  dom.window.confirm = () => true;
+  dom.window.eval(appJs);
+  await settle();
+
+  assert.deepEqual(attempts, ['user_id,book_title,page,sentence_idx'], 'it writes against the location index');
+
+  const note = dom.window.document.getElementById('syncHealthNote');
+  assert.match(note.textContent, /database migration needed/, 'the status says what is wrong, not a raw Postgres string');
+  assert.match(note.title, /20261129_annotation_identity\.sql/, 'the full fix is available on hover');
+  assert.doesNotMatch(note.textContent, /Synced/, 'a rejected push is not reported as a successful sync');
+
+  const toasts = () => Array.from(dom.window.document.body.querySelectorAll('div'))
+    .filter((el) => el.textContent.includes('20261129_annotation_identity.sql'));
+  assert.equal(toasts().length, 1, 'the failure is shown, not swallowed');
+  assert.match(toasts()[0].textContent, /Apply supabase\/migrations\/20261129_annotation_identity\.sql/);
+  assert.match(toasts()[0].textContent, /Nothing on this device was lost/);
+
+  assert.equal(db.maps.annotations.get(1).lastSyncedAt, 0, 'the unsynced note stays on the device');
+  assert.equal(base.tables.user_annotations.length, 0, 'the account received nothing');
+
+  // A later automatic sync retries the write but does not stack another toast on every retry.
+  await dom.window.syncAnnotationsFromCloud();
+  await settle();
+  assert.deepEqual(attempts, [
+    'user_id,book_title,page,sentence_idx',
+    'user_id,book_title,page,sentence_idx'
+  ]);
+  assert.equal(toasts().length, 1, 'the announcement is not repeated for every retry');
+});

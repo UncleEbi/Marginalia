@@ -1809,7 +1809,7 @@ const SYNC_PAGE_SIZE = 500;
 const SYNC_BATCH_SIZE = 400;
 
 const syncHealth = {
-  annotations: { pulled: 0, pushed: 0, pending: 0, error: '', conflicts: 0 },
+  annotations: { pulled: 0, pushed: 0, pending: 0, error: '', conflicts: 0, needsMigration: false },
   vocabulary: { pulled: 0, pushed: 0, pending: 0, error: '' },
   lastSyncAt: 0
 };
@@ -1871,6 +1871,33 @@ async function pushSyncRows(entity, records, userId = null) {
   } catch (err) {
     return { ok: false, rows: [], error: err };
   }
+}
+
+// PostgREST answers 42P10 when an upsert's onConflict target has no matching unique constraint. Only
+// the annotation table can hit that here: 20261129_annotation_identity.sql changes its key from five
+// columns to the location alone, so a database that has not run it rejects this client's writes.
+// Name that fix instead of relaying the Postgres text.
+function syncPushFailure(kind, error) {
+  const message = String((error && error.message) || error || 'Push failed').trim();
+  if (kind !== 'annotations') return { message, needsMigration: false };
+  const missingTarget = String((error && error.code) || '') === '42P10'
+    || /no unique or exclusion constraint matching the ON CONFLICT/i.test(message);
+  if (!missingTarget) return { message, needsMigration: false };
+  return {
+    message: 'Notes are not syncing: the database still uses the old note identity. Apply '
+      + 'supabase/migrations/20261129_annotation_identity.sql in Supabase, then sync again. '
+      + 'Nothing on this device was lost.',
+    needsMigration: true
+  };
+}
+
+// Automatic sync runs on launch and in the background, so a persistent failure is announced once per
+// page load; the status line keeps the full message and its title either way.
+let syncFailureAnnounced = false;
+function announceSyncFailure(message) {
+  if (syncFailureAnnounced) return;
+  syncFailureAnnounced = true;
+  showToast(message);
 }
 
 // Full pull of one account's rows. Paged with range() alone: pagination is a transport detail here,
@@ -2284,11 +2311,10 @@ async function syncEntity(kind) {
     const sentAt = Date.now();
     const result = await pushSyncRows(entity, plan.toRemote, user.id);
     if (!result.ok) {
+      const failure = syncPushFailure(kind, result.error);
       const pending = countDirtyRows(entity, await entity.read());
-      reportSync(kind, {
-        error: String((result.error && result.error.message) || result.error || 'Push failed'),
-        pending
-      });
+      reportSync(kind, { error: failure.message, pending, needsMigration: failure.needsMigration });
+      if (failure.needsMigration) announceSyncFailure(failure.message);
       return { pulled, pushed: 0, pending, conflicts, error: result.error };
     }
     pushed = plan.toRemote.length;
@@ -2335,6 +2361,7 @@ function relativeSyncTime(at) {
 
 function reportSync(kind, result) {
   if (!syncHealth[kind]) return;
+  syncHealth[kind].needsMigration = Boolean(result && result.needsMigration);
   Object.assign(syncHealth[kind], result || {});
   if (!syncHealth[kind].error) syncHealth.lastSyncAt = Date.now();
   renderSyncHealth();
@@ -2349,7 +2376,9 @@ function renderSyncHealth() {
   if (!activeSyncOwnerId) {
     text = 'Notes and words stay on this device.';
   } else if (error) {
-    text = pending + ' waiting · sync paused (' + shortSyncError(error) + ')';
+    text = pending + ' waiting · ' + (syncHealth.annotations.needsMigration
+      ? 'sync paused — database migration needed'
+      : 'sync paused (' + shortSyncError(error) + ')');
   } else if (pending > 0) {
     text = pending + ' waiting to sync';
   } else if (syncHealth.lastSyncAt) {
