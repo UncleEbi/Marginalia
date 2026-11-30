@@ -2,11 +2,22 @@
   --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-reader: "Georgia", "Merriweather", "Charter", serif;
   --transition: 0.2s ease;
+  /* Filled controls are white-on-accent, so themes with a bright accent give them a darker fill. */
+  --accent-fill: var(--accent);
   --safe-bottom: env(safe-area-inset-bottom, 16px);
   --safe-top: env(safe-area-inset-top, 0px); /* notch / Dynamic Island / status bar */
   --safe-left: env(safe-area-inset-left, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
   --reader-font-size: 1.15rem;
+
+  /* Design tokens for the reading-desk chrome. Every surface below is derived from the theme's
+     paper / ink / accent, so a theme swap can never leave a stray blue chip behind. */
+  --radius-sm: 8px;
+  --radius-lg: 18px;
+  /* Shadows are warm ink on paper; the dark themes override this with pure black. */
+  --shadow-rgb: 28, 22, 14;
+  --shadow-2: 0 2px 6px rgba(var(--shadow-rgb), 0.06), 0 20px 44px -18px rgba(var(--shadow-rgb), 0.28);
+  --content-width: 672px;
 }
 
 [data-theme="parchment"] {
@@ -18,8 +29,11 @@
   --border: #e4ddcf;
   --accent: #b45309;
   --accent-active: #92400e;
-  --highlight: rgba(245, 197, 66, 0.35);
-  --word-active: rgba(245, 197, 66, 0.35);
+  --accent-soft: rgba(180, 83, 9, 0.10);
+  --accent-line: rgba(180, 83, 9, 0.42);
+  --hairline: rgba(45, 42, 38, 0.14);
+  --highlight: rgba(227, 178, 60, 0.26);
+  --word-active: rgba(227, 178, 60, 0.34);
   --word-text: inherit;
   --tab-active-bg: #efe7d6;
   --drawer-bg: #efe8d8;
@@ -36,8 +50,11 @@
   --border: #e2e8f0;
   --accent: #2563eb;
   --accent-active: #1d4ed8;
-  --highlight: rgba(254, 215, 10, 0.42);
-  --word-active: rgba(245, 197, 66, 0.35);
+  --accent-soft: rgba(37, 99, 235, 0.09);
+  --accent-line: rgba(37, 99, 235, 0.40);
+  --hairline: rgba(15, 23, 42, 0.12);
+  --highlight: rgba(227, 178, 60, 0.28);
+  --word-active: rgba(227, 178, 60, 0.36);
   --word-text: inherit;
   --tab-active-bg: #f1f5f9;
   --drawer-bg: #e2ecf5;
@@ -47,15 +64,18 @@
 
 [data-theme="sepia"] {
   --bg-main: #f4ecd8;
-  --panel-bg: #eae0c8;
-  --panel-blur: rgba(234, 224, 200, 0.94);
+  --panel-bg: #f9f3e5;
+  --panel-blur: rgba(249, 243, 229, 0.94);
   --text-main: #42321e;
   --text-muted: #7d674c;
   --border: #d4c4a8;
   --accent: #b45309;
   --accent-active: #92400e;
-  --highlight: rgba(217, 119, 6, 0.3);
-  --word-active: rgba(245, 197, 66, 0.35);
+  --accent-soft: rgba(180, 83, 9, 0.12);
+  --accent-line: rgba(180, 83, 9, 0.45);
+  --hairline: rgba(66, 50, 30, 0.18);
+  --highlight: rgba(214, 154, 38, 0.28);
+  --word-active: rgba(214, 154, 38, 0.36);
   --word-text: inherit;
   --tab-active-bg: #dfceb0;
   --drawer-bg: #dfd4bc;
@@ -72,8 +92,13 @@
   --border: #23314e;
   --accent: #38bdf8;
   --accent-active: #0284c7;
-  --highlight: rgba(245, 197, 66, 0.25);
-  --word-active: rgba(245, 197, 66, 0.35);
+  --accent-soft: rgba(56, 189, 248, 0.12);
+  --accent-line: rgba(56, 189, 248, 0.40);
+  --hairline: rgba(241, 245, 249, 0.14);
+  --accent-fill: #0369a1;
+  --shadow-rgb: 0, 0, 0;
+  --highlight: rgba(250, 204, 21, 0.20);
+  --word-active: rgba(250, 204, 21, 0.28);
   --word-text: inherit;
   --tab-active-bg: #1e293b;
   --drawer-bg: #111a2d;
@@ -86,12 +111,17 @@
   --panel-bg: #0d0d0d;
   --panel-blur: rgba(13, 13, 13, 0.96);
   --text-main: #ededed;
-  --text-muted: #737373;
+  --text-muted: #8a8a8a;
   --border: #262626;
   --accent: #10b981;
   --accent-active: #059669;
-  --highlight: rgba(245, 197, 66, 0.22);
-  --word-active: rgba(245, 197, 66, 0.35);
+  --accent-soft: rgba(16, 185, 129, 0.12);
+  --accent-line: rgba(16, 185, 129, 0.40);
+  --hairline: rgba(237, 237, 237, 0.14);
+  --accent-fill: #047857;
+  --shadow-rgb: 0, 0, 0;
+  --highlight: rgba(250, 204, 21, 0.24);
+  --word-active: rgba(250, 204, 21, 0.34);
   --word-text: inherit;
   --tab-active-bg: #222222;
   --drawer-bg: #080808;
@@ -100,6 +130,13 @@
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; touch-action: manipulation; }
+
+/* Keyboard users get the same accent language as pointer users. */
+:where(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
 
 html {
   height: 100%;
@@ -129,121 +166,175 @@ header, header * {
 }
 
 header {
-  padding: calc(0.9rem + var(--safe-top)) 0.85rem 0.6rem;
-  background: var(--panel-bg);
-  border-bottom: 1px solid var(--border);
+  padding: calc(0.32rem + var(--safe-top)) clamp(0.7rem, 2.5vw, 1.6rem) 0;
+  background: var(--panel-blur);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--hairline);
   position: relative;
   flex: 0 0 auto;
   z-index: 50;
 }
 
 .header-inner {
-  max-width: 900px;
+  max-width: 1180px;
+  min-height: 46px;
   margin: 0 auto;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 0.4rem;
+  gap: 0.75rem;
 }
 
 .brand-group {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.3rem;
+  min-width: 0;
   user-select: none;
+}
+
+/* A drawn margin note beside the wordmark: the only logotype in the app, so Marginalia reads as a
+   reading tool rather than a dashboard. */
+.brand-mark {
+  width: 21px;
+  height: 21px;
+  flex: 0 0 auto;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .menu-toggle-btn {
   background: transparent;
   border: none;
-  color: var(--text-main);
-  font-size: 1.3rem;
+  color: var(--text-muted);
+  font-size: 1.2rem;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
-  padding: 0.2rem 0.35rem;
   display: flex;
   align-items: center;
   justify-content: center;
+  transition: background-color var(--transition), color var(--transition);
 }
+.menu-toggle-btn:hover { background: var(--accent-soft); color: var(--text-main); }
 
 .brand-title {
-  font-size: 1.12rem;
-  font-weight: 700;
-  letter-spacing: -0.3px;
+  font-size: 1.02rem;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  padding-right: 0.2rem;
 }
 
 .header-actions {
   display: flex;
   align-items: center;
-  gap: 0.35rem;
+  gap: 0.15rem;
+}
+
+/* How far through the document you are, as a hairline under the header. Silent at 0%, so a fresh
+   reader is not greeted by a full-width accent bar. */
+.reading-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  overflow: hidden;
+  pointer-events: none;
+}
+#readingProgressBar {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--accent);
+  opacity: 0.9;
+  transition: width 0.18s linear;
+}
+
+/* The library shortcut earns its place on wide screens only; phones reach the shelf from the menu. */
+.btn-shelf { display: none; }
+@media (min-width: 1024px) {
+  .btn-shelf { display: inline-flex; }
 }
 
 .btn-header {
-  background: var(--bg-main);
-  color: var(--text-main);
-  border: 1px solid var(--border);
-  padding: 0.35rem 0.55rem;
-  border-radius: 6px;
-  font-size: 0.78rem;
+  background: transparent;
+  color: var(--text-muted);
+  border: 1px solid transparent;
+  padding: 0.42rem 0.6rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.82rem;
   font-weight: 500;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 0.25rem;
+  gap: 0.4rem;
   white-space: nowrap;
-  transition: border-color var(--transition);
+  transition: background-color var(--transition), color var(--transition), border-color var(--transition);
 }
-.btn-header:hover { border-color: var(--accent); }
+.btn-header:hover { background: var(--accent-soft); color: var(--text-main); }
 
+/* One filled control in the whole header: opening a book. Everything else is quiet chrome. */
 .btn-open-doc {
-  background: var(--accent);
+  background: var(--accent-fill);
   color: #fff !important;
-  border: none;
+  border-color: transparent;
   font-weight: 600;
+  padding-inline: 0.8rem;
+  box-shadow: 0 1px 2px rgba(var(--shadow-rgb), 0.14);
 }
+.btn-open-doc:hover { filter: brightness(0.92); color: #fff; }
 
-.btn-summarize {
-  background: linear-gradient(135deg, rgba(56, 189, 248, 0.12), rgba(168, 85, 247, 0.12));
-  border: 1px solid var(--accent);
-  color: var(--accent);
-  font-weight: 600;
-}
+/* The old cyan-to-purple wash was the one literal "AI product" tell in the chrome. */
+.btn-summarize { color: var(--text-muted); }
 
 .credit-badge {
-  font-size: 0.76rem;
-  padding: 0.3rem 0.55rem;
-  border-radius: 20px;
-  background: rgba(56, 189, 248, 0.12);
-  border: 1px solid var(--border);
-  color: var(--accent);
-  font-weight: 600;
+  font-size: 0.78rem;
+  padding: 0.24rem 0.6rem;
+  border-radius: 999px;
+  background: transparent;
+  border: 1px solid var(--hairline);
+  color: var(--text-muted);
+  font-weight: 500;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
+  gap: 0.4rem;
   white-space: nowrap;
   user-select: none;
-  transition: background-color var(--transition);
+  transition: background-color var(--transition), border-color var(--transition), color var(--transition);
 }
-.credit-badge:hover { background: rgba(56, 189, 248, 0.2); }
+.credit-badge:hover { background: var(--accent-soft); border-color: var(--accent-line); color: var(--text-main); }
+.credit-badge:has(.user-avatar-mini) { padding-left: 0.25rem; }
 
 /* Phones cannot fit four labelled header actions plus the account badge. Keep the actions as
    icon-only controls (each already has a title/aria-label) so the Companion stays on screen, and
    let the wordmark give up width before any control is clipped. */
+/* The drawn mark is decoration; on a 390px header it squeezes the wordmark into "Margi…". */
+@media (max-width: 480px) {
+  .brand-mark { display: none; }
+}
+
 @media (max-width: 768px) {
-  .header-actions { gap: 0.25rem; }
+  .header-actions { gap: 0.1rem; }
   .header-actions .btn-label { display: none; }
-  .header-actions .btn-header { padding: 0.35rem 0.45rem; }
-  .brand-group { min-width: 0; }
+  .header-actions .btn-header { padding: 0.42rem 0.48rem; }
   .brand-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 
 .user-avatar-mini {
-  width: 18px;
-  height: 18px;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
   border-radius: 50%;
-  background: var(--accent);
-  color: #fff;
-  font-size: 0.65rem;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 0.68rem;
   font-weight: 700;
   display: flex;
   align-items: center;
@@ -274,6 +365,20 @@ header {
 .voice-float-pill:hover { border-color: var(--accent); }
 .voice-float-pill span { white-space: nowrap; }
 #activeVoiceBadge { font-weight: 600; color: var(--accent); }
+
+/* Voice-engine status belongs with the voice control, not in the document's running head. */
+#preloadStatus.voice-status {
+  font-family: var(--font-ui);
+  font-size: 0.68rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  padding-left: 0.4rem;
+  border-left: 1px solid var(--hairline);
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 420px) {
+  #preloadStatus.voice-status { display: none; }
+}
 
 /* Voice-engine section at the top of the Settings modal */
 .voice-engine-block {
@@ -369,7 +474,7 @@ main::after {
    MOBILE-FIRST: 650px column with compact 18px side padding; the desktop media
    query below widens the measure and adds roomier padding on big screens. */
 .reader-card {
-  max-width: 650px;
+  max-width: var(--content-width);
   width: 100%;
   margin: 0 auto;
   background: transparent;
@@ -383,17 +488,15 @@ main::after {
 }
 
 .doc-meta {
-  font-size: 0.74rem;
+  font-size: 0.85rem;
   color: var(--text-muted);
-  margin-bottom: 1rem;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  border-bottom: 1px dashed var(--border);
-  padding-bottom: 0.45rem;
+  margin-bottom: 1.4rem;
+  border-bottom: 1px solid var(--hairline);
+  padding-bottom: 0.75rem;
   display: flex;
   justify-content: space-between;
-  align-items: center;
-  gap: 0.5rem;
+  align-items: flex-end;
+  gap: 0.5rem 0.75rem;
   flex-wrap: wrap;
 }
 
@@ -407,7 +510,11 @@ main::after {
 }
 
 .doc-meta-title {
+  font-family: var(--font-reader);
+  font-size: 1.08rem;
   font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text-main);
   max-width: 100%;
   white-space: nowrap;
   overflow: hidden;
@@ -419,22 +526,53 @@ main::after {
   align-items: center;
   gap: 0.3rem;
   max-width: 100%;
-  padding: 0.22rem 0.6rem;
+  padding: 0.2rem 0.55rem;
   border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--panel-bg);
-  color: var(--accent);
+  border: 1px solid var(--hairline);
+  background: transparent;
+  color: var(--text-muted);
   font-family: var(--font-ui);
-  font-size: 0.74rem;
-  font-weight: 600;
+  font-size: 0.76rem;
+  font-weight: 500;
   text-transform: none;
   letter-spacing: 0;
   cursor: pointer;
   transition: border-color var(--transition), background-color var(--transition);
 }
 .doc-chapter-pill:hover {
-  border-color: var(--accent);
-  background: var(--tab-active-bg);
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--text-main);
+}
+
+/* Secondary actions inside the reading view (Audio Drill, Page View): hairline chips that stay
+   quieter than the text they sit above. */
+.btn-quiet {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.28rem 0.6rem;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-ui);
+  font-size: 0.76rem;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--transition), border-color var(--transition), color var(--transition);
+}
+.btn-quiet:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--text-main);
+}
+
+.doc-meta-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
 }
 #readerChapterLabel {
   min-width: 0;
@@ -453,6 +591,7 @@ main::after {
   font-size: var(--reader-font-size);
   line-height: 1.9;
   letter-spacing: 0.01rem;
+  text-wrap: pretty;
   user-select: text;
 }
 
@@ -465,9 +604,13 @@ main::after {
   border: none !important;
 }
 
+/* The active sentence is marker ink on paper, not a text selection: soft, warm, and quiet
+   enough that a paused reader does not look like the app left a highlight stuck on. */
 .sentence.active-sentence {
   background-color: var(--highlight) !important;
   color: inherit;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 
 .word {
@@ -483,8 +626,7 @@ main::after {
 .word.active-word {
   background-color: var(--word-active) !important;
   color: var(--word-text) !important;
-  border-radius: 4px;
-  box-shadow: 0 0 0 2px var(--word-active); /* soft ink spread beyond the glyphs, no layout shift */
+  border-radius: 3px;
 }
 
 /* INLINE DIAGRAM CARDS */
@@ -588,11 +730,13 @@ main::after {
   bottom: calc(8px + var(--safe-bottom));
   left: 8px;
   right: 8px;
-  background: var(--panel-bg);
-  border: 1px solid var(--border);
-  border-radius: 20px;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
-  padding: 0.6rem 0.85rem;
+  background: var(--panel-blur);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-2);
+  padding: 0.55rem 0.75rem;
   z-index: 100;
   display: flex;
   flex-direction: column;
@@ -624,13 +768,44 @@ button.dock-time {
 }
 button.dock-time:hover { color: var(--accent); }
 
+/* The one control that used to be pure browser default. */
 .dock-scrubber {
   flex: 1;
   min-width: 60px;
   height: 22px;
-  accent-color: var(--accent);
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
   cursor: pointer;
 }
+.dock-scrubber::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--hairline);
+}
+.dock-scrubber::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 13px;
+  height: 13px;
+  margin-top: -4.5px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--panel-bg);
+  box-shadow: 0 1px 3px rgba(var(--shadow-rgb), 0.3);
+}
+.dock-scrubber::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--hairline);
+}
+.dock-scrubber::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--panel-bg);
+}
+.dock-scrubber:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 
 /* Dock row 2: volume — back 15s — play/pause — forward 15s — sleep timer */
 .dock-bottom-row {
@@ -644,9 +819,9 @@ button.dock-time:hover { color: var(--accent); }
   width: 40px;
   height: 40px;
   border-radius: 50%;
-  background: var(--bg-main);
-  border: 1px solid var(--border);
-  color: var(--text-main);
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-muted);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -655,9 +830,20 @@ button.dock-time:hover { color: var(--accent); }
   font-variant-numeric: tabular-nums;
   cursor: pointer;
   flex-shrink: 0;
-  transition: border-color var(--transition), background-color var(--transition);
+  transition: border-color var(--transition), background-color var(--transition), color var(--transition);
 }
-.dock-tool-btn:hover { border-color: var(--accent); }
+.dock-tool-btn:hover { background: var(--accent-soft); color: var(--text-main); }
+
+/* "-15s / +15s" is the clearest label for a skip control, but it should read as a chip rather
+   than stray text floating next to the transport buttons. */
+.dock-skip-btn {
+  width: auto;
+  min-width: 44px;
+  padding: 0 0.35rem;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  letter-spacing: 0.01em;
+}
 
 .dock-volume-pop {
   position: absolute;
@@ -706,7 +892,7 @@ button.dock-time:hover { color: var(--accent); }
 }
 
 .player-btn-main {
-  background: var(--accent);
+  background: var(--accent-fill);
   color: #fff;
   border: none;
   width: 44px;
@@ -717,8 +903,10 @@ button.dock-time:hover { color: var(--accent); }
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.2);
+  box-shadow: 0 6px 16px -8px rgba(0, 0, 0, 0.35);
+  transition: filter var(--transition), transform 0.12s ease;
 }
+.player-btn-main:hover { filter: brightness(0.92); }
 .player-btn-main:active { transform: scale(0.95); }
 
 .player-btn-nav {
@@ -752,15 +940,18 @@ button.dock-time:hover { color: var(--accent); }
 }
 
 .speed-pill-btn {
-  font-size: 0.75rem;
+  font-size: 0.72rem;
   font-weight: 600;
-  padding: 0.3rem 0.55rem;
-  border-radius: 12px;
-  border: 1px solid var(--border);
-  background: var(--bg-main);
-  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+  padding: 0.28rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: transparent;
+  color: var(--text-muted);
   cursor: pointer;
+  transition: background-color var(--transition), color var(--transition), border-color var(--transition);
 }
+.speed-pill-btn:hover { background: var(--accent-soft); color: var(--text-main); border-color: var(--accent-line); }
 
 .player-right-group {
   display: flex;
@@ -777,7 +968,6 @@ button.dock-time:hover { color: var(--accent); }
   /* Reading column: a comfortable editorial measure on wide monitors —
      lines never stretch across 1,920px (reading fatigue). */
   .reader-card {
-    max-width: 720px;
     padding: 40px 24px;
   }
 
@@ -788,18 +978,22 @@ button.dock-time:hover { color: var(--accent); }
     left: 0;
     right: 0;
     border: none;
-    border-top: 1px solid var(--border);
+    border-top: 1px solid var(--hairline);
     border-radius: 0;
-    box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.07);
+    background: var(--panel-bg);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    box-shadow: 0 -1px 0 rgba(var(--shadow-rgb), 0.05);
     flex-direction: row;
     align-items: center;
     justify-content: center;
-    gap: 1.25rem;
-    padding: 12px 32px calc(12px + var(--safe-bottom));
+    gap: 1.4rem;
+    padding: 10px clamp(1rem, 4vw, 2.6rem) calc(10px + var(--safe-bottom));
   }
 
   .dock-top-row { flex: 0 1 560px; }
-  .dock-bottom-row { flex: 0 0 auto; gap: 0.6rem; }
+  .dock-bottom-row { flex: 0 0 auto; gap: 0.45rem; }
+  .dock-bottom-row .player-btn-main { width: 46px; height: 46px; }
 
   /* The docked bar is shorter than the floating card; keep clearance honest. */
   main::after { flex: 0 0 calc(96px + var(--safe-bottom)); }
@@ -887,9 +1081,11 @@ button.dock-time:hover { color: var(--accent); }
 .drawer-body { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 
 .drawer-header {
-  height: calc(155px + var(--safe-top));
+  height: calc(128px + var(--safe-top));
   padding-top: var(--safe-top);
-  background: linear-gradient(180deg, #182848 0%, #29487d 65%, #3d669e 100%);
+  background: var(--drawer-bg);
+  border-bottom: 1px solid var(--hairline);
+  box-shadow: inset 3px 0 0 var(--accent);
   position: relative;
   display: flex;
   align-items: center;
@@ -897,20 +1093,6 @@ button.dock-time:hover { color: var(--accent); }
   overflow: hidden;
   cursor: pointer;
 }
-
-.scenic-moon {
-  position: absolute;
-  top: calc(var(--safe-top) + 16px); /* start below the notch / status bar so the whole moon shows */
-  right: 42px;
-  width: 58px;
-  height: 58px;
-  border-radius: 50%;
-  box-shadow: -10px 10px 0 2px #dbe7f5;
-  transform: rotate(-12deg);
-  opacity: 1;
-}
-
-.star { position: absolute; background: #fff; border-radius: 50%; opacity: 0.6; }
 
 .drawer-user-info {
   position: absolute;
@@ -923,18 +1105,27 @@ button.dock-time:hover { color: var(--accent); }
 }
 
 .drawer-header-title {
-  font-size: 1.05rem;
-  font-weight: 700;
-  color: #ffffff;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  font-family: var(--font-reader);
+  font-size: 1.12rem;
+  font-weight: 600;
+  color: var(--text-main);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+/* The empty top half of the drawer header now carries the brand mark instead of blank paper. */
+.drawer-mark {
+  position: absolute;
+  top: calc(var(--safe-top) + 20px);
+  left: 22px;
+  width: 24px;
+  height: 24px;
+}
+
 .drawer-header-subtitle {
   font-size: 0.72rem;
-  color: rgba(255, 255, 255, 0.78);
+  color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -951,16 +1142,46 @@ button.dock-time:hover { color: var(--accent); }
 .drawer-nav-item {
   display: flex;
   align-items: center;
-  gap: 1.1rem;
-  padding: 0.85rem 1.4rem;
-  font-size: 0.92rem;
+  gap: 0.85rem;
+  margin: 1px 0.55rem;
+  padding: 0.68rem 0.85rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.9rem;
   font-weight: 500;
   color: var(--text-main);
   cursor: pointer;
   user-select: none;
-  transition: background 0.15s ease;
+  transition: background 0.15s ease, color 0.15s ease;
 }
-.drawer-nav-item:hover, .drawer-nav-item:active { background: var(--drawer-item-hover); }
+.drawer-nav-item:hover, .drawer-nav-item:active { background: var(--accent-soft); }
+.drawer-nav-icon {
+  font-size: 1.2rem;
+  color: var(--text-muted);
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+.drawer-nav-item:hover .drawer-nav-icon { color: var(--accent); }
+
+/* The drawer used to be eleven flat rows in no particular order. Grouping them by what a reader is
+   doing (library / study / AI / account) is the difference between a menu and a list of everything. */
+.drawer-section {
+  padding: 0.95rem 1.35rem 0.3rem;
+  font-family: var(--font-ui);
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  /* Ink, not muted: the drawer surface is darker than the page in sepia and light, where
+     11px muted caps dropped to ~3.7:1. */
+  color: var(--text-main);
+}
+
+.drawer-primary {
+  background: var(--accent-soft);
+  font-weight: 600;
+  margin-bottom: 0.15rem;
+}
+.drawer-primary .drawer-nav-icon { color: var(--accent); }
 
 .drawer-footer {
   border-top: 1px solid var(--border);
@@ -984,6 +1205,32 @@ button.dock-time:hover { color: var(--accent); }
   padding: 0.35rem 0.45rem;
 }
 .drawer-quick-btn span.icon { font-size: 1.15rem; color: var(--text-main); }
+
+/* Inline UI icons (see the sprite at the top of index.html): 24px grid, 2px stroke,
+   round caps, painted with currentColor so every control keeps its own state colour. */
+.ui-icon {
+  width: 1.15em;
+  height: 1.15em;
+  display: inline-block;
+  vertical-align: -0.18em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+/* The Audio Drill setup and HUD can be taller than a phone viewport (prompt, answer,
+   control row). Scroll them instead of clipping the controls off-screen. */
+#audioDrillModal .modal-card {
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+#audioDrillHud {
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
 
 /* MODAL ARCHITECTURE */
 .modal-overlay {
@@ -1108,6 +1355,7 @@ button:not(:disabled):not(.player-btn-main):active {
 
 @media (prefers-reduced-motion: reduce) {
   .modal-card { animation: none; }
+  #readingProgressBar { transition: none; }
   button { transition: none; }
   button:active { transform: none; }
 }
@@ -1140,7 +1388,7 @@ button:not(:disabled):not(.player-btn-main):active {
 .sleep-option:hover { border-color: var(--accent); }
 
 .sleep-option.active {
-  background: var(--accent);
+  background: var(--accent-fill);
   border-color: var(--accent);
   color: #fff;
   font-weight: 600;
@@ -1333,6 +1581,82 @@ button:not(:disabled):not(.player-btn-main):active {
   background: var(--accent);
   transition: width var(--transition);
 }
+
+/* Continue reading: the book the reader was last in, offered from the drawer and the top of the
+   shelf so coming back never means hunting through a list. */
+.continue-card {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  width: 100%;
+  margin: 0 0 0.5rem;
+  padding: 0.6rem 0.7rem;
+  border: 1px solid var(--accent-line);
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--text-main);
+  font-family: var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--transition);
+}
+.continue-card:hover { border-color: var(--accent); }
+
+.continue-card-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  font-size: 1.15rem;
+  color: var(--accent);
+}
+.continue-card-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+.continue-card-kicker {
+  font-size: 0.64rem;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.continue-card-title {
+  font-size: 0.88rem;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.continue-card-sub {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.continue-card .shelf-progress-track { margin-top: 0.25rem; }
+.continue-card-arrow {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  transition: color var(--transition);
+}
+.continue-card:hover .continue-card-arrow { color: var(--accent); }
+
+.continue-card-slot { padding: 0 0.55rem; }
+.continue-card-slot:empty { display: none; }
+
+/* The shelf's resume card and its delete control sit side by side; the card is itself a <button>,
+   so the delete control cannot live inside it. */
+.shelf-resume-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-bottom: 0.6rem;
+}
+.shelf-resume-row .continue-card { margin: 0; }
+.shelf-resume-row .shelf-delete-btn { align-self: center; }
 
 .drill-progress-track {
   display: block;
@@ -1580,7 +1904,7 @@ button:not(:disabled):not(.player-btn-main):active {
   user-select: none;
 }
 .margin-note-badge:hover {
-  background: var(--accent);
+  background: var(--accent-fill);
   color: #fff;
   border-color: var(--accent);
 }
@@ -1740,7 +2064,7 @@ body.pacing-ruler-active .sentence:hover {
 }
 .companion-bubble-user {
   align-self: flex-end;
-  background: var(--accent);
+  background: var(--accent-fill);
   color: #fff;
   border-bottom-right-radius: 2px;
   max-width: 85%;
@@ -1778,7 +2102,7 @@ body.pacing-ruler-active .sentence:hover {
   padding: 0.5rem 0.85rem;
   border-radius: 6px;
   border: none;
-  background: var(--accent);
+  background: var(--accent-fill);
   color: #fff;
   font-size: 0.82rem;
   font-weight: 600;
@@ -1942,7 +2266,6 @@ body.pacing-ruler-active .sentence:hover {
   }
 
   .reader-card {
-    max-width: min(760px, 100%);
     padding: 12px max(18px, var(--safe-right)) 12px max(18px, var(--safe-left));
     min-height: 0;
   }
@@ -1952,9 +2275,12 @@ body.pacing-ruler-active .sentence:hover {
     left: 0;
     right: 0;
     border: none;
-    border-top: 1px solid var(--border);
+    border-top: 1px solid var(--hairline);
     border-radius: 0;
-    box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.14);
+    background: var(--panel-bg);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    box-shadow: 0 -1px 0 rgba(var(--shadow-rgb), 0.05);
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
@@ -1987,14 +2313,8 @@ body.pacing-ruler-active .sentence:hover {
     height: calc(96px + var(--safe-top));
   }
 
-  .scenic-moon {
-    top: calc(var(--safe-top) + 8px);
-    width: 40px;
-    height: 40px;
-  }
-
   .drawer-nav-item {
-    padding: 0.6rem 1.2rem;
+    padding: 0.6rem 0.85rem;
   }
 
   .modal-overlay {

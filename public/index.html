@@ -155,41 +155,43 @@
 </head>
 <body>
 
+  <!-- UI icon sprite lives in icons/ui-sprite.svg (same-origin, pre-cached by the service
+       worker). Reference a glyph with <svg class="ui-icon"><use href="icons/ui-sprite.svg#i-name"/></svg>. -->
+
   <!-- TOP HEADER -->
   <header>
     <div class="header-inner">
       <div class="brand-group">
-        <button id="openDrawerBtn" class="menu-toggle-btn" title="Open Library Drawer">☰</button>
+        <button id="openDrawerBtn" class="menu-toggle-btn" title="Open Library Drawer"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-menu"/></svg></button>
+        <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M5.2 3.6h11.1L19.8 7v13.4H5.2z"/><path d="M9.6 3.6v16.8"/><path d="M12.6 9.2h4.2M12.6 12.6h4.2M12.6 16h2.8"/></svg>
         <span class="brand-title">Marginalia</span>
       </div>
 
       <div class="header-actions">
-        <label class="btn-header btn-open-doc" for="fileInput" title="Open a document" aria-label="Open a document">📁<span class="btn-label"> Open</span></label>
+        <button id="openShelfBtn" class="btn-header btn-shelf" title="My Shelf" aria-label="My Shelf"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-library"/></svg><span class="btn-label"> Library</span></button>
+
+        <label class="btn-header btn-open-doc" for="fileInput" title="Open a document" aria-label="Open a document"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-folder-open"/></svg><span class="btn-label"> Open</span></label>
         <input type="file" id="fileInput" accept=".epub,.pdf,.docx,.txt,.md,.html,.htm,*/*" style="display:none;" />
 
-        <button id="openSearchBtn" class="btn-header btn-search" title="Search in document (/)">🔍</button>
+        <button id="openSearchBtn" class="btn-header btn-search" title="Search in document (/)"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-search"/></svg></button>
 
-        <button id="summarizeBtn" class="btn-header btn-summarize" title="AI summary" aria-label="AI summary">✨<span class="btn-label"> Summary</span></button>
+        <button id="summarizeBtn" class="btn-header btn-summarize" title="AI summary" aria-label="AI summary"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-sparkles"/></svg><span class="btn-label"> Summary</span></button>
 
-        <button id="openCompanionBtn" class="btn-header btn-companion" title="AI Reading Companion" aria-label="AI Reading Companion">💡<span class="btn-label"> Companion</span></button>
+        <button id="openCompanionBtn" class="btn-header btn-companion" title="AI Reading Companion" aria-label="AI Reading Companion"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-bulb"/></svg><span class="btn-label"> Companion</span></button>
 
         <div id="creditBadge" class="credit-badge" title="Account & Quota Status">
           <span id="creditDisplay">Sign In</span>
         </div>
       </div>
     </div>
+    <div class="reading-progress" aria-hidden="true"><span id="readingProgressBar"></span></div>
   </header>
 
   <!-- NAVIGATION DRAWER -->
   <div id="drawerOverlay" class="drawer-overlay"></div>
   <aside id="sideDrawer" class="side-drawer">
     <div class="drawer-header" id="drawerHeaderProfileClick" title="Tap to view Profile">
-      <div class="scenic-moon"></div>
-      <div class="star" style="top:25px; left:30px; width:2px; height:2px;"></div>
-      <div class="star" style="top:60px; left:75px; width:3px; height:3px; opacity:0.8;"></div>
-      <div class="star" style="top:40px; left:140px; width:2px; height:2px;"></div>
-      <div class="star" style="top:85px; left:190px; width:2px; height:2px; opacity:0.7;"></div>
-
+      <svg class="brand-mark drawer-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M5.2 3.6h11.1L19.8 7v13.4H5.2z"/><path d="M9.6 3.6v16.8"/><path d="M12.6 9.2h4.2M12.6 12.6h4.2M12.6 16h2.8"/></svg>
       <div class="drawer-user-info">
         <div class="drawer-header-title" id="drawerUserTitle">Marginalia Library</div>
         <div class="drawer-header-subtitle" id="drawerUserSubtitle">Tap to manage account</div>
@@ -197,54 +199,59 @@
     </div>
 
     <div class="drawer-body">
-      <div class="drawer-nav-item" id="navProfileItem">
-        <span style="font-size:1.2rem;">👤</span>
-        <span>My Account</span>
+      <!-- Filled by renderContinueReading() with the book the reader was last in; empty otherwise. -->
+      <div class="continue-card-slot" id="continueReadingSlot"></div>
+
+      <!-- Import is the one action a reader needs on every visit, so it sits alone at the top. -->
+      <div class="drawer-nav-item drawer-primary" id="navUploadFile">
+        <span class="drawer-nav-icon"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-folder-open"/></svg></span>
+        <span>Import New Document</span>
       </div>
 
+      <div class="drawer-section">Library</div>
+
       <div class="drawer-nav-item" id="navRecentList">
-        <span style="font-size:1.2rem;">🕒</span>
+        <span class="drawer-nav-icon"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-clock"/></svg></span>
         <span>Recent list</span>
       </div>
 
       <div class="drawer-nav-item" id="navMyShelf">
-        <span style="font-size:1.2rem;">📚</span>
+        <span class="drawer-nav-icon"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-library"/></svg></span>
         <span>My Shelf</span>
       </div>
 
       <div class="drawer-nav-item" id="navChapters">
-        <span style="font-size:1.2rem;">📑</span>
+        <span class="drawer-nav-icon"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-chapters"/></svg></span>
         <span>Chapters &amp; Pages</span>
       </div>
 
       <div class="drawer-nav-item" id="navBookmarks">
-        <span style="font-size:1.2rem;">🔖</span>
+        <span class="drawer-nav-icon"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-bookmark"/></svg></span>
         <span>Bookmarks</span>
       </div>
 
       <div class="drawer-nav-item" id="navAnnotations">
-        <span style="font-size:1.2rem;">📝</span>
+        <span class="drawer-nav-icon"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-note"/></svg></span>
         <span>Margin Notes & Highlights</span>
       </div>
 
-      <div class="drawer-nav-item" id="navStudyKit">
-        <span style="font-size:1.2rem;">🎓</span>
-        <span>Export Study Kit</span>
-      </div>
+      <div class="drawer-section">Study</div>
 
       <div class="drawer-nav-item" id="navAudioDrill">
-        <span style="font-size:1.2rem;">🎧</span>
+        <span class="drawer-nav-icon"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-headphone"/></svg></span>
         <span>Audio Drill (Active Recall)</span>
       </div>
 
-      <div class="drawer-nav-item" id="navCompanion">
-        <span style="font-size:1.2rem;">💡</span>
-        <span>Reading Companion</span>
+      <div class="drawer-nav-item" id="navStudyKit">
+        <span class="drawer-nav-icon"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-study"/></svg></span>
+        <span>Export Study Kit</span>
       </div>
 
-      <div class="drawer-nav-item" id="navUploadFile">
-        <span style="font-size:1.2rem;">📂</span>
-        <span>Import New Document</span>
+      <div class="drawer-section">Read with AI</div>
+
+      <div class="drawer-nav-item" id="navCompanion">
+        <span class="drawer-nav-icon"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-bulb"/></svg></span>
+        <span>Reading Companion</span>
       </div>
 
       <div class="summary-options-container" style="display: none;">
@@ -261,30 +268,37 @@
   </button>
 </div>
 
+      <div class="drawer-section">Account</div>
+
+      <div class="drawer-nav-item" id="navProfileItem">
+        <span class="drawer-nav-icon"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-user"/></svg></span>
+        <span>My Account</span>
+      </div>
+
       <div class="drawer-nav-item" id="navInstallPwa" style="display:none;">
-        <span style="font-size:1.2rem;">📲</span>
+        <span class="drawer-nav-icon"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-install"/></svg></span>
         <span>Install App</span>
       </div>
     </div>
 
     <div class="drawer-footer">
       <button class="drawer-quick-btn" id="btnDrawerOptions">
-        <span class="icon">⚙</span>
+        <span class="icon"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-settings"/></svg></span>
         <span>Options</span>
       </button>
 
       <button class="drawer-quick-btn" id="btnDrawerAbout">
-        <span class="icon">ℹ️</span>
+        <span class="icon"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-info"/></svg></span>
         <span>About</span>
       </button>
 
       <button class="drawer-quick-btn" id="btnDrawerNightToggle">
-        <span class="icon">🌙</span>
+        <span class="icon"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-moon"/></svg></span>
         <span>Theme</span>
       </button>
 
       <button class="drawer-quick-btn" id="btnDrawerClose">
-        <span class="icon">✕</span>
+        <span class="icon"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-close"/></svg></span>
         <span>Close</span>
       </button>
     </div>
@@ -295,10 +309,10 @@
   <aside id="companionDrawer" class="companion-drawer" aria-label="AI Reading Companion">
     <div class="companion-header">
       <div class="companion-header-info">
-        <div class="companion-header-title">💡 Reading Companion</div>
+        <div class="companion-header-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-bulb"/></svg> Reading Companion</div>
         <div class="companion-header-sub" id="companionHeaderSub">Active sentence context</div>
       </div>
-      <button id="closeCompanionBtn" class="companion-close-btn" title="Close Companion">✕</button>
+      <button id="closeCompanionBtn" class="companion-close-btn" title="Close Companion"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-close"/></svg></button>
     </div>
 
     <div class="companion-body">
@@ -310,9 +324,9 @@
 
       <!-- Quick Action Prompt Chips -->
       <div class="companion-chips">
-        <button class="companion-chip" id="chipSimplify" data-action="simplify">📝 Explain Simply</button>
-        <button class="companion-chip" id="chipSocratic" data-action="socratic">🤔 Socratic Questions</button>
-        <button class="companion-chip" id="chipTerms" data-action="explain_terms">📖 Key Terms</button>
+        <button class="companion-chip" id="chipSimplify" data-action="simplify"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-note"/></svg> Explain Simply</button>
+        <button class="companion-chip" id="chipSocratic" data-action="socratic"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-question"/></svg> Socratic Questions</button>
+        <button class="companion-chip" id="chipTerms" data-action="explain_terms"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-book-open"/></svg> Key Terms</button>
       </div>
 
       <!-- Response Stream / Conversation Area -->
@@ -337,8 +351,9 @@
     <!-- Floating voice pill: tapping it opens the Settings modal, where the voice engine,
          voice picker and auto-page options now live (no more drawer pushing the text down). -->
     <button class="voice-float-pill" id="controlsToggleBar" type="button" title="Voice & playback settings">
-      <span id="activeVoiceBadge">🎙️ Native Voice</span>
-      <span aria-hidden="true">⚙️</span>
+      <span id="activeVoiceBadge"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-mic"/></svg> Native Voice</span>
+      <span id="preloadStatus" class="voice-status">Ready</span>
+      <span aria-hidden="true"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-settings"/></svg></span>
     </button>
 
     <div class="reader-card">
@@ -346,20 +361,19 @@
         <div class="doc-meta-info">
           <span id="docTitle" class="doc-meta-title">Marginalia Quickstart</span>
           <button id="readerChapterBtn" type="button" class="doc-chapter-pill" title="Show and select chapters">
-            <span aria-hidden="true">📑</span>
+            <span aria-hidden="true"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-chapters"/></svg></span>
             <span id="readerChapterLabel">Chapter 1</span>
             <span class="doc-chapter-caret" aria-hidden="true">▾</span>
           </button>
         </div>
 
-        <div class="doc-meta-actions" style="display:flex; align-items:center; gap:0.4rem;">
-          <button id="audioDrillBtn" class="btn-audio-drill" style="padding:0.22rem 0.55rem; font-size:0.75rem; border-radius:5px; border:1px solid var(--border); background:var(--bg-main); color:var(--text-main); font-weight:600; cursor:pointer;" title="Hands-free Audio Drill (Active Recall)">🎧 Audio Drill</button>
-          <button id="pageViewToggleBtn" class="btn-page-view" style="display:none; padding:0.22rem 0.55rem; font-size:0.75rem; border-radius:5px; border:1px solid var(--border); background:var(--bg-main); color:var(--text-main); font-weight:600; cursor:pointer;" title="View original PDF page diagrams and tables">📄 Page View</button>
-          <button id="addBookmarkBtn" class="bookmark-ribbon-btn" title="Bookmark Sentence">🔖</button>
+        <div class="doc-meta-actions">
+          <button id="audioDrillBtn" class="btn-quiet" title="Hands-free Audio Drill (Active Recall)"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-headphone"/></svg> Audio Drill</button>
+          <button id="pageViewToggleBtn" class="btn-quiet" style="display:none;" title="View original PDF page diagrams and tables"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-page"/></svg> Page View</button>
+          <button id="addBookmarkBtn" class="bookmark-ribbon-btn" title="Bookmark Sentence"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-bookmark"/></svg></button>
           <span id="summaryReturnSpan" style="display:none;">
             <button id="exitSummaryBtn" style="padding:0.2rem 0.45rem; font-size:0.74rem; border-radius:4px; border:1px solid var(--border); background:var(--bg-main); color:var(--text-main);">← Book</button>
           </span>
-          <span id="preloadStatus" style="font-size:0.72rem; color:var(--accent);">Ready</span>
         </div>
       </div>
 
@@ -367,12 +381,12 @@
 
       <!-- TEXT SELECTION QUICK ACTIONS -->
       <div id="selectionPopover" class="selection-popover">
-        <button class="btn-popover-action" id="btnSelectionSpeak">🗣️ Speak</button>
-        <button class="btn-popover-action" id="btnSelectionDefine">📖 Define</button>
-        <button class="btn-popover-action" id="btnSelectionHighlight">🎨 Highlight</button>
-        <button class="btn-popover-action" id="btnSelectionNote">📝 Note</button>
-        <button class="btn-popover-action" id="btnSelectionCompanion">💡 Ask AI</button>
-        <button class="btn-popover-action" id="btnSelectionCopy">📋 Copy</button>
+        <button class="btn-popover-action" id="btnSelectionSpeak"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-mic"/></svg> Speak</button>
+        <button class="btn-popover-action" id="btnSelectionDefine"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-book-open"/></svg> Define</button>
+        <button class="btn-popover-action" id="btnSelectionHighlight"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-highlight"/></svg> Highlight</button>
+        <button class="btn-popover-action" id="btnSelectionNote"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-note"/></svg> Note</button>
+        <button class="btn-popover-action" id="btnSelectionCompanion"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-bulb"/></svg> Ask AI</button>
+        <button class="btn-popover-action" id="btnSelectionCopy"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-copy"/></svg> Copy</button>
       </div>
     </div>
   </main>
@@ -389,18 +403,18 @@
 
     <!-- Row 2: volume — back 15s — play/pause — forward 15s — sleep timer -->
     <div class="dock-bottom-row">
-      <button id="volumeToggleBtn" class="dock-tool-btn" title="Volume">🔊</button>
+      <button id="volumeToggleBtn" class="dock-tool-btn" title="Volume"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-volume"/></svg></button>
       <button id="skipBackBtn" class="dock-tool-btn dock-skip-btn" title="Skip back 15 seconds">-15s</button>
-      <button id="mainPlayToggle" class="player-btn-main">▶</button>
+      <button id="mainPlayToggle" class="player-btn-main" aria-label="Play or pause"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-play"/></svg></button>
       <button id="skipFwdBtn" class="dock-tool-btn dock-skip-btn" title="Skip forward 15 seconds">+15s</button>
-      <button id="sleepTimerBtn" class="speed-pill-btn sleep-timer-btn" title="Sleep timer">🌙</button>
+      <button id="sleepTimerBtn" class="speed-pill-btn sleep-timer-btn" title="Sleep timer"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-moon"/></svg></button>
     </div>
 
     <!-- Kept for Media Session handlers and existing page-turn wiring; the dock's
          scrubber and jump modal replace the visible prev/next page controls. -->
     <div class="visually-hidden" aria-hidden="true">
-      <button id="prevPageBtn" class="player-btn-nav" title="Previous Page">←</button>
-      <button id="nextPageBtn" class="player-btn-nav" title="Next Page">→</button>
+      <button id="prevPageBtn" class="player-btn-nav" title="Previous Page"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-arrow-left"/></svg></button>
+      <button id="nextPageBtn" class="player-btn-nav" title="Next Page"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-arrow-right"/></svg></button>
     </div>
 
     <div class="dock-volume-pop" id="volumePop">
@@ -411,7 +425,7 @@
   <!-- JUMP & CHAPTER SELECTOR MODAL -->
   <div id="jumpModal" class="modal-overlay">
     <div class="modal-card">
-      <div class="modal-title">📖 Jump to Section</div>
+      <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-book-open"/></svg> Jump to Section</div>
 
       <div class="jump-current-pos" style="display:flex; justify-content:space-between; align-items:center;">
         <div>
@@ -419,12 +433,12 @@
           <span style="color:var(--text-muted);">·</span>
           <span id="chapterIndicatorText" style="font-size:0.78rem; color:var(--accent); max-width:180px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Chapter 1</span>
         </div>
-        <button id="exportChapterMp3Btn" type="button" style="padding:0.3rem 0.6rem; border-radius:6px; background:var(--bg-main); color:var(--text-main); border:1px solid var(--border); font-size:0.78rem; cursor:pointer; font-weight:600;">⬇️ Export Audio (.mp3)</button>
+        <button id="exportChapterMp3Btn" type="button" style="padding:0.3rem 0.6rem; border-radius:6px; background:var(--bg-main); color:var(--text-main); border:1px solid var(--border); font-size:0.78rem; cursor:pointer; font-weight:600;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-download"/></svg> Export Audio (.mp3)</button>
       </div>
       
       <div class="nav-tab-group">
-        <button id="tabChaptersBtn" class="nav-tab-btn active">📑 Chapters</button>
-        <button id="tabPagesBtn" class="nav-tab-btn">🔢 By Page</button>
+        <button id="tabChaptersBtn" class="nav-tab-btn active"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-chapters"/></svg> Chapters</button>
+        <button id="tabPagesBtn" class="nav-tab-btn"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-numbers"/></svg> By Page</button>
       </div>
 
       <div id="chapterListView" class="modal-scrollable-list"></div>
@@ -454,8 +468,8 @@
   <div id="profileModal" class="modal-overlay">
     <div class="modal-card" style="max-width:400px;">
       <div class="modal-header-bar" style="margin-bottom:0.4rem; padding-bottom:0.6rem;">
-        <div class="modal-title">👤 Account & Profile</div>
-        <button class="bookmark-ribbon-btn" data-close="profileModal" style="font-size:1.1rem;">✕</button>
+        <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-user"/></svg> Account & Profile</div>
+        <button class="bookmark-ribbon-btn" data-close="profileModal" style="font-size:1.1rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-close"/></svg></button>
       </div>
 
       <div class="profile-hero">
@@ -470,7 +484,7 @@
         <div class="profile-quota-box">
           <div class="quota-meter-group">
             <div class="quota-meter-label-row">
-              <span style="color:var(--text-muted); font-size:0.8rem;">⚡ Neural TTS Voice Quota</span>
+              <span style="color:var(--text-muted); font-size:0.8rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-bolt"/></svg> Neural TTS Voice Quota</span>
               <strong style="color:var(--text-main); font-size:0.8rem;" id="profileNeuralCount">—</strong>
             </div>
             <div class="quota-progress-track">
@@ -480,7 +494,7 @@
           </div>
 
           <div style="display:flex; justify-content:space-between; align-items:center; border-top:1px dashed var(--border); padding-top:0.6rem; font-size:0.82rem;">
-            <span style="color:var(--text-muted);">✨ Summary & Vision Balance:</span>
+            <span style="color:var(--text-muted);"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-sparkles"/></svg> Summary & Vision Balance:</span>
             <div style="text-align:right;">
               <strong style="color:var(--accent);" id="profileSummaryCount">—</strong>
               <div id="profileRefillBalanceTopup" style="display:none; font-size:0.75rem; color:var(--accent);"></div>
@@ -491,18 +505,18 @@
           <div id="profileRefillNote" style="display:none; font-size:0.72rem; color:var(--text-muted); border-top:1px dashed var(--border); padding-top:0.5rem;"></div>
 
           <div style="display:flex; justify-content:space-between; align-items:center; border-top:1px dashed var(--border); padding-top:0.6rem; font-size:0.82rem;">
-            <span style="color:var(--text-muted);">🔑 Custom API Key (BYOK):</span>
+            <span style="color:var(--text-muted);"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-key"/></svg> Custom API Key (BYOK):</span>
             <strong id="profileByokStatus" style="color:var(--text-muted);">—</strong>
           </div>
         </div>
 
         <div style="display:flex; flex-direction:column; gap:0.5rem; margin-top:0.25rem;">
           <button id="profileOpenOptionsBtn" style="width:100%; padding:0.6rem; border-radius:8px; border:1px solid var(--border); background:var(--bg-main); color:var(--text-main); font-size:0.85rem; font-weight:500; cursor:pointer; text-align:center;">
-            ⚙️ Manage Custom API Keys & Settings
+            <svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-settings"/></svg> Manage Custom API Keys & Settings
           </button>
           
           <button id="profileUpgradeBtn" style="width:100%; padding:0.6rem; border-radius:8px; border:none; background:linear-gradient(135deg, rgba(56,189,248,0.2), rgba(168,85,247,0.2)); color:var(--accent); font-size:0.85rem; font-weight:600; cursor:pointer; text-align:center;">
-            🌟 Upgrade to Pro
+            <svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-star"/></svg> Upgrade to Pro
           </button>
         </div>
       </div>
@@ -517,7 +531,7 @@
   <!-- IMPORT NEW DOCUMENT MODAL -->
   <div id="importModal" class="modal-overlay">
     <div class="modal-card">
-      <div class="modal-title">📂 Import New Document</div>
+      <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-folder-open"/></svg> Import New Document</div>
       <p style="font-size:0.82rem; color:var(--text-muted); margin-bottom:1rem;">
         Open a document file from your device or paste a web article link to read with synchronized audio.
       </p>
@@ -525,7 +539,7 @@
       <div style="margin-bottom:1.25rem;">
         <label style="display:block; font-size:0.85rem; font-weight:600; margin-bottom:0.4rem; color:var(--text-main);">From File</label>
         <button id="importChooseFileBtn" type="button" style="width:100%; padding:0.6rem; border-radius:6px; background:var(--accent); color:var(--btn-text); border:none; cursor:pointer; font-weight:600; font-size:0.9rem;">
-          📁 Choose File (PDF, EPUB, DOCX, TXT)
+          <svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-folder-open"/></svg> Choose File (PDF, EPUB, DOCX, TXT)
         </button>
       </div>
 
@@ -547,7 +561,7 @@
   <!-- MY SHELF MODAL -->
   <div id="shelfModal" class="modal-overlay">
     <div class="modal-card">
-      <div class="modal-title" id="shelfModalTitle">📚 My Shelf</div>
+      <div class="modal-title" id="shelfModalTitle"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-library"/></svg> My Shelf</div>
       <p style="font-size:0.82rem; color:var(--text-muted);">
         Saved on this device. Export a backup before clearing browser data or switching phones.
       </p>
@@ -555,8 +569,8 @@
       <div id="shelfStorageNote" style="font-size:0.72rem; color:var(--text-muted);"></div>
       <div class="modal-footer-row" style="display:flex; justify-content:flex-end;">
         <input type="file" id="importLibraryInput" accept="application/json,.json" style="display:none;" />
-        <button id="exportLibraryBtn" type="button" style="margin-right:auto; padding:0.4rem 0.5rem; border-radius:6px; background:var(--bg-main); color:var(--text-main); border:1px solid var(--border);">⬇️ Backup</button>
-        <button id="importLibraryBtn" type="button" style="margin-right:0.5rem; padding:0.4rem 0.5rem; border-radius:6px; background:var(--bg-main); color:var(--text-main); border:1px solid var(--border);">⬆️ Restore</button>
+        <button id="exportLibraryBtn" type="button" style="margin-right:auto; padding:0.4rem 0.5rem; border-radius:6px; background:var(--bg-main); color:var(--text-main); border:1px solid var(--border);"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-download"/></svg> Backup</button>
+        <button id="importLibraryBtn" type="button" style="margin-right:0.5rem; padding:0.4rem 0.5rem; border-radius:6px; background:var(--bg-main); color:var(--text-main); border:1px solid var(--border);"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-upload"/></svg> Restore</button>
         <button id="closeShelfBtn" data-close="shelfModal" style="padding:0.4rem 0.8rem; border-radius:6px; background:var(--bg-main); color:var(--text-main); border:1px solid var(--border);">Close</button>
       </div>
     </div>
@@ -565,7 +579,7 @@
   <!-- BOOKMARKS MODAL -->
   <div id="bookmarksModal" class="modal-overlay">
     <div class="modal-card">
-      <div class="modal-title">🔖 Saved Bookmarks</div>
+      <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-bookmark"/></svg> Saved Bookmarks</div>
       <p style="font-size:0.8rem; color:var(--text-muted);">
         Bookmarks sync with your account, including the quoted sentence. Your books stay on this device.
       </p>
@@ -580,8 +594,8 @@
   <div id="noteModal" class="modal-overlay">
     <div class="modal-card" style="max-width:420px;">
       <div class="modal-header-bar">
-        <div class="modal-title">📝 Add Margin Note</div>
-        <button class="bookmark-ribbon-btn" data-close="noteModal" style="font-size:1.1rem;">✕</button>
+        <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-note"/></svg> Add Margin Note</div>
+        <button class="bookmark-ribbon-btn" data-close="noteModal" style="font-size:1.1rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-close"/></svg></button>
       </div>
       <blockquote id="noteModalQuote" style="font-size:0.83rem; font-style:italic; border-left:3px solid var(--accent); padding-left:0.6rem; margin:0.5rem 0; color:var(--text-muted); max-height:80px; overflow-y:auto; word-break:break-word;"></blockquote>
       <textarea id="noteModalText" rows="3" placeholder="Write your reflection, question, or marginal note..." style="width:100%; padding:0.5rem; border-radius:6px; border:1px solid var(--border); background:var(--bg-main); color:var(--text-main); font-size:14px; font-family:inherit; resize:vertical; margin-top:0.3rem;"></textarea>
@@ -601,8 +615,8 @@
   <div id="annotationsModal" class="modal-overlay">
     <div class="modal-card">
       <div class="modal-header-bar">
-        <div class="modal-title">📝 Margin Notes & Highlights</div>
-        <button class="bookmark-ribbon-btn" data-close="annotationsModal" style="font-size:1.1rem;">✕</button>
+        <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-note"/></svg> Margin Notes & Highlights</div>
+        <button class="bookmark-ribbon-btn" data-close="annotationsModal" style="font-size:1.1rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-close"/></svg></button>
       </div>
       <div id="annotationsModalList" class="modal-scrollable-list"></div>
       <div class="modal-footer-row" style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap; margin-top:0.5rem;">
@@ -618,8 +632,8 @@
   <div id="studyKitModal" class="modal-overlay">
     <div class="modal-card" style="max-width:540px;">
       <div class="modal-header-bar">
-        <div class="modal-title">🎓 Export Study Kit</div>
-        <button class="bookmark-ribbon-btn" data-close="studyKitModal" style="font-size:1.1rem;">✕</button>
+        <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-study"/></svg> Export Study Kit</div>
+        <button class="bookmark-ribbon-btn" data-close="studyKitModal" style="font-size:1.1rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-close"/></svg></button>
       </div>
       <p style="font-size:0.82rem; color:var(--text-muted); margin-bottom:0.75rem;">
         Consolidate your notes, highlights, and vocabulary into study formats for Notion, Obsidian, and Anki.
@@ -632,9 +646,9 @@
       <div style="display:flex; justify-content:space-between; align-items:center; margin-top:0.75rem; flex-wrap:wrap; gap:0.4rem;">
         <span id="studyKitCountSummary" style="font-size:0.78rem; color:var(--text-muted);"></span>
         <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
-          <button id="btnStudyKitShare" type="button" style="padding:0.4rem 0.85rem; border-radius:6px; border:1px solid var(--accent); background:transparent; color:var(--accent); font-weight:600; cursor:pointer;">🔗 Share Study Pack</button>
-          <button id="btnStudyKitCopy" type="button" style="padding:0.4rem 0.85rem; border-radius:6px; border:1px solid var(--border); background:var(--bg-main); color:var(--text-main); cursor:pointer;">📋 Copy</button>
-          <button id="btnStudyKitDownload" type="button" style="padding:0.4rem 0.85rem; border-radius:6px; background:var(--accent); color:#fff; border:none; font-weight:600; cursor:pointer;">⬇️ Download</button>
+          <button id="btnStudyKitShare" type="button" style="padding:0.4rem 0.85rem; border-radius:6px; border:1px solid var(--accent); background:transparent; color:var(--accent); font-weight:600; cursor:pointer;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-share"/></svg> Share Study Pack</button>
+          <button id="btnStudyKitCopy" type="button" style="padding:0.4rem 0.85rem; border-radius:6px; border:1px solid var(--border); background:var(--bg-main); color:var(--text-main); cursor:pointer;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-copy"/></svg> Copy</button>
+          <button id="btnStudyKitDownload" type="button" style="padding:0.4rem 0.85rem; border-radius:6px; background:var(--accent); color:#fff; border:none; font-weight:600; cursor:pointer;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-download"/></svg> Download</button>
         </div>
       </div>
       <div id="studyPackShareResult" style="display:none; margin-top:0.75rem; padding:0.6rem; border-radius:6px; background:var(--bg-main); border:1px solid var(--border);">
@@ -651,8 +665,8 @@
   <div id="sleepTimerModal" class="modal-overlay">
     <div class="modal-card">
       <div class="modal-header-bar">
-        <div class="modal-title">🌙 Sleep Timer</div>
-        <button class="bookmark-ribbon-btn" data-close="sleepTimerModal" style="font-size:1.1rem;">✕</button>
+        <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-moon"/></svg> Sleep Timer</div>
+        <button class="bookmark-ribbon-btn" data-close="sleepTimerModal" style="font-size:1.1rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-close"/></svg></button>
       </div>
 
       <p style="font-size:0.82rem; color:var(--text-muted); line-height:1.45;">
@@ -681,8 +695,8 @@
   <div id="searchModal" class="modal-overlay">
     <div class="modal-card">
       <div class="modal-header-bar">
-        <div class="modal-title">🔍 Search in Document</div>
-        <button class="bookmark-ribbon-btn" data-close="searchModal" style="font-size:1.1rem;">✕</button>
+        <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-search"/></svg> Search in Document</div>
+        <button class="bookmark-ribbon-btn" data-close="searchModal" style="font-size:1.1rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-close"/></svg></button>
       </div>
 
       <input type="search" id="searchInput" class="auth-input-field" placeholder="Search this document..." autocomplete="off" autocapitalize="off" spellcheck="false" style="margin-bottom:0.6rem;" />
@@ -701,8 +715,8 @@
   <div id="optionsModal" class="modal-overlay">
     <div class="modal-card">
       <div class="modal-header-bar">
-        <div class="modal-title">⚙ Reading Options</div>
-        <button class="bookmark-ribbon-btn" data-close="optionsModal" style="font-size:1.1rem;">✕</button>
+        <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-settings"/></svg> Reading Options</div>
+        <button class="bookmark-ribbon-btn" data-close="optionsModal" style="font-size:1.1rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-close"/></svg></button>
       </div>
 
       <div class="modal-scrollable-body" id="optionsModalBody">
@@ -813,7 +827,7 @@
 
         <details id="pronunciationDictSection" style="border:1px solid var(--border); border-radius:8px; padding:0.6rem 0.8rem; background:var(--bg-card); margin-top:0.35rem;">
           <summary style="font-weight:600; cursor:pointer; font-size:0.85rem; user-select:none; color:var(--text-main);">
-            🗣️ Pronunciation Dictionary
+            <svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-mic"/></svg> Pronunciation Dictionary
           </summary>
           <div style="margin-top:0.6rem;">
             <p style="font-size:0.74rem; color:var(--text-muted); margin-bottom:0.5rem;">
@@ -866,7 +880,7 @@
   <!-- ABOUT MODAL -->
   <div id="aboutModal" class="modal-overlay">
     <div class="modal-card">
-      <div class="modal-title">ℹ️ About Marginalia</div>
+      <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-info"/></svg> About Marginalia</div>
       <p style="font-size:0.85rem; color:var(--text-muted); line-height:1.6;">
         Marginalia is an adaptive read-along reader with client-side document processing, native and neural TTS, and AI summaries.
       </p>
@@ -883,7 +897,7 @@
   <!-- AI SUMMARY MODAL -->
   <div id="summaryModal" class="modal-overlay">
     <div class="modal-card">
-      <div class="modal-title">✨ AI Document Summary</div>
+      <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-sparkles"/></svg> AI Document Summary</div>
       <p style="font-size:0.85rem; color:var(--text-muted);">
         Select summary scope. You can listen to the resulting summary immediately.
       </p>
@@ -902,7 +916,7 @@
       </button>
 
       <button id="exportSummaryMp3Btn" type="button" style="width:100%; margin-top:0.6rem; padding:0.6rem; border-radius:8px; border:1px solid var(--border); background:var(--bg-main); color:var(--text-main); cursor:pointer; font-size:0.85rem; font-weight:600;">
-        ⬇️ Export Audio (.mp3)
+        <svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-download"/></svg> Export Audio (.mp3)
       </button>
 
       <div class="modal-footer-row" style="display:flex; justify-content:flex-end;">
@@ -914,7 +928,7 @@
   <!-- AUDIO EXPORT PROGRESS MODAL -->
   <div id="audioExportModal" class="modal-overlay">
     <div class="modal-card" style="max-width:380px; text-align:center;">
-      <div class="modal-title" id="audioExportTitle">⬇️ Exporting Audio</div>
+      <div class="modal-title" id="audioExportTitle"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-download"/></svg> Exporting Audio</div>
       <p id="audioExportStatusText" style="font-size:0.85rem; color:var(--text-muted); margin:0.8rem 0;">Preparing audio chunks...</p>
       <div style="width:100%; background:var(--border); height:8px; border-radius:4px; overflow:hidden; margin-bottom:1rem;">
         <div id="audioExportProgressBar" style="width:0%; height:100%; background:var(--accent); transition:width 0.2s ease;"></div>
@@ -926,7 +940,7 @@
   <!-- PAYWALL MODAL -->
   <div id="paywallModal" class="modal-overlay">
     <div class="modal-card">
-      <div class="modal-title">🌟 Upgrade to Pro</div>
+      <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-star"/></svg> Upgrade to Pro</div>
       <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:0.6rem;">
         Your free trial credits have ended. Add your personal key in Options to use cloud features for free, or pick a plan below.
       </p>
@@ -948,7 +962,7 @@
     <div class="modal-card" style="max-width:390px;">
       <div class="modal-header-bar" style="margin-bottom:0.25rem; padding-bottom:0.5rem;">
         <div class="modal-title">Account Access</div>
-        <button class="bookmark-ribbon-btn" data-close="authModal" style="font-size:1.1rem;">✕</button>
+        <button class="bookmark-ribbon-btn" data-close="authModal" style="font-size:1.1rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-close"/></svg></button>
       </div>
 
       <p style="font-size:0.83rem; color:var(--text-muted); line-height:1.4; margin-bottom:0.75rem;">
@@ -992,7 +1006,7 @@
     <div class="modal-card" style="max-width:390px;">
       <div class="modal-header-bar" style="margin-bottom:0.25rem; padding-bottom:0.5rem;">
         <div class="modal-title">Set a New Password</div>
-        <button class="bookmark-ribbon-btn" data-close="recoveryModal" style="font-size:1.1rem;">✕</button>
+        <button class="bookmark-ribbon-btn" data-close="recoveryModal" style="font-size:1.1rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-close"/></svg></button>
       </div>
 
       <p style="font-size:0.83rem; color:var(--text-muted); line-height:1.4; margin-bottom:0.75rem;">
@@ -1022,7 +1036,7 @@
   <aside id="pageViewDrawer" class="page-view-drawer" aria-label="Original PDF Page View" style="display:none;">
     <div class="page-view-header">
       <div class="page-view-title-group">
-        <span class="page-view-title">📄 Original Page</span>
+        <span class="page-view-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-page"/></svg> Original Page</span>
         <span id="pageViewIndicator" class="page-view-indicator">Page 1</span>
       </div>
 
@@ -1031,12 +1045,12 @@
           <input type="checkbox" id="pageViewAutoFollow" checked />
           <span>Auto-follow audio</span>
         </label>
-        <button id="pageViewPrevBtn" class="page-view-btn" title="Previous PDF Page">←</button>
-        <button id="pageViewNextBtn" class="page-view-btn" title="Next PDF Page">→</button>
+        <button id="pageViewPrevBtn" class="page-view-btn" title="Previous PDF Page"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-arrow-left"/></svg></button>
+        <button id="pageViewNextBtn" class="page-view-btn" title="Next PDF Page"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-arrow-right"/></svg></button>
         <button id="pageViewZoomOutBtn" class="page-view-btn" title="Zoom out">−</button>
         <span id="pageViewZoomLevel" style="font-size:0.75rem; min-width:35px; text-align:center;">100%</span>
         <button id="pageViewZoomInBtn" class="page-view-btn" title="Zoom in">+</button>
-        <button id="pageViewCloseBtn" class="page-view-btn page-view-close" title="Close Page View">✕</button>
+        <button id="pageViewCloseBtn" class="page-view-btn page-view-close" title="Close Page View"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-close"/></svg></button>
       </div>
     </div>
 
@@ -1051,14 +1065,14 @@
   <!-- SHARED STUDY PACK VIRAL BANNER -->
   <aside id="studyPackBanner" aria-label="Shared Study Pack Info" style="display:none; position:fixed; bottom:0; left:0; right:0; z-index:900; background:var(--bg-card); border-top:1px solid var(--border); box-shadow:0 -4px 12px rgba(0,0,0,0.25); padding:0.6rem 1rem; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:0.5rem;">
     <div style="display:flex; align-items:center; gap:0.6rem;">
-      <span style="font-size:1.2rem;">📖</span>
+      <span class="drawer-nav-icon"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-book-open"/></svg></span>
       <div>
         <div style="font-size:0.85rem; font-weight:600; color:var(--text-main);">Shared Study Pack · Studying with Marginalia</div>
         <div id="studyPackBannerMeta" style="font-size:0.75rem; color:var(--text-muted);">Read and listen along with shared notes and vocabulary</div>
       </div>
     </div>
     <div style="display:flex; gap:0.5rem;">
-      <button id="studyPackSaveBtn" type="button" style="padding:0.35rem 0.75rem; font-size:0.8rem; border-radius:5px; background:var(--accent); color:#fff; border:none; font-weight:600; cursor:pointer;">📥 Save to My Library</button>
+      <button id="studyPackSaveBtn" type="button" style="padding:0.35rem 0.75rem; font-size:0.8rem; border-radius:5px; background:var(--accent); color:#fff; border:none; font-weight:600; cursor:pointer;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-download"/></svg> Save to My Library</button>
       <a href="/" target="_blank" style="padding:0.35rem 0.75rem; font-size:0.8rem; border-radius:5px; border:1px solid var(--border); background:var(--bg-main); color:var(--text-main); text-decoration:none; font-weight:500;">Open Marginalia</a>
     </div>
   </aside>
@@ -1067,8 +1081,8 @@
   <div id="audioDrillModal" class="modal-overlay">
     <div class="modal-card" style="max-width:480px;">
       <div class="modal-header-bar">
-        <div class="modal-title">🎧 Hands-Free Audio Drill</div>
-        <button class="bookmark-ribbon-btn" data-close="audioDrillModal" style="font-size:1.1rem;">✕</button>
+        <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-headphone"/></svg> Hands-Free Audio Drill</div>
+        <button class="bookmark-ribbon-btn" data-close="audioDrillModal" style="font-size:1.1rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-close"/></svg></button>
       </div>
       <p style="font-size:0.82rem; color:var(--text-muted); line-height:1.45; margin-bottom:0.75rem;">
         Study your flashcards, vocabulary, and notes completely eyes-free. Marginalia reads questions, gives you time to think, reveals the answer, and listens for Bluetooth headset taps.
@@ -1107,18 +1121,18 @@
       <div id="drillEmptyGuide" style="display:none; background:rgba(99,102,241,0.08); border:1px dashed var(--accent); border-radius:10px; padding:0.75rem 0.85rem; margin-bottom:0.9rem;">
         <div style="font-size:0.84rem; font-weight:700; color:var(--text-main); margin-bottom:0.35rem;">How to add cards for this document</div>
         <ul style="margin:0 0 0.65rem 1.1rem; padding:0; font-size:0.78rem; color:var(--text-muted); line-height:1.5; display:flex; flex-direction:column; gap:0.2rem;">
-          <li><strong>📖 Define:</strong> Highlight any word while reading and tap <em>Define</em> to save a vocabulary card.</li>
-          <li><strong>📝 Margin Note:</strong> Select a phrase and tap <em>Note</em> to turn key ideas into Q&amp;A cards.</li>
-          <li><strong>🔖 Bookmark:</strong> Tap the ribbon icon (or double-tap <em>Next</em> on headphones) to save key quotes.</li>
+          <li><strong><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-book-open"/></svg> Define:</strong> Highlight any word while reading and tap <em>Define</em> to save a vocabulary card.</li>
+          <li><strong><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-note"/></svg> Margin Note:</strong> Select a phrase and tap <em>Note</em> to turn key ideas into Q&amp;A cards.</li>
+          <li><strong><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-bookmark"/></svg> Bookmark:</strong> Tap the ribbon icon (or double-tap <em>Next</em> on headphones) to save key quotes.</li>
         </ul>
-        <button id="trySampleDrillBtn" type="button" style="width:100%; padding:0.48rem 0.85rem; border-radius:7px; background:var(--bg-card); color:var(--accent); border:1px solid var(--accent); font-weight:600; font-size:0.82rem; cursor:pointer;">✨ Try a 2-card sample drill</button>
+        <button id="trySampleDrillBtn" type="button" style="width:100%; padding:0.48rem 0.85rem; border-radius:7px; background:var(--bg-card); color:var(--accent); border:1px solid var(--accent); font-weight:600; font-size:0.82rem; cursor:pointer;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-sparkles"/></svg> Try a 2-card sample drill</button>
       </div>
 
       <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem;">
         <span id="drillAvailableCount" style="font-size:0.78rem; color:var(--text-muted);">Ready to drill</span>
         <div style="display:flex; gap:0.5rem;">
           <button data-close="audioDrillModal" type="button" style="padding:0.4rem 0.85rem; border-radius:6px; border:1px solid var(--border); background:var(--bg-main); color:var(--text-main); cursor:pointer;">Cancel</button>
-          <button id="startAudioDrillBtn" type="button" style="padding:0.45rem 1rem; border-radius:6px; background:var(--accent); color:#fff; border:none; font-weight:600; cursor:pointer;">▶️ Start Drill</button>
+          <button id="startAudioDrillBtn" type="button" style="padding:0.45rem 1rem; border-radius:6px; background:var(--accent); color:#fff; border:none; font-weight:600; cursor:pointer;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-play"/></svg> Start Drill</button>
         </div>
       </div>
     </div>
@@ -1128,13 +1142,13 @@
   <aside id="audioDrillHud" aria-label="Audio Drill Heads-up Display" style="display:none; position:fixed; inset:0; z-index:950; background:rgba(0,0,0,0.85); backdrop-filter:blur(10px); flex-direction:column; justify-content:space-between; padding:1.5rem; color:#fff;">
     <div style="display:flex; justify-content:space-between; align-items:center;">
       <div style="display:flex; align-items:center; gap:0.5rem;">
-        <span style="font-size:1.3rem;">🎧</span>
+        <span style="font-size:1.3rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-headphone"/></svg></span>
         <span style="display:flex; flex-direction:column; gap:0.3rem;">
           <span id="drillProgressText" style="font-weight:600; font-size:0.95rem; color:var(--accent, #6366f1);">Card 1 of 1</span>
           <span class="drill-progress-track" role="img" aria-label="Drill progress"><span id="drillProgressFill" class="drill-progress-fill"></span></span>
         </span>
       </div>
-      <button id="drillStopBtn" type="button" style="padding:0.35rem 0.75rem; border-radius:6px; background:rgba(255,255,255,0.15); border:1px solid rgba(255,255,255,0.25); color:#fff; cursor:pointer; font-size:0.82rem;">✕ Exit Drill</button>
+      <button id="drillStopBtn" type="button" style="padding:0.35rem 0.75rem; border-radius:6px; background:rgba(255,255,255,0.15); border:1px solid rgba(255,255,255,0.25); color:#fff; cursor:pointer; font-size:0.82rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-close"/></svg> Exit Drill</button>
     </div>
 
     <div id="drillCardBody" style="max-width:600px; margin:0 auto; text-align:center; display:flex; flex-direction:column; gap:1.2rem; width:100%;">
@@ -1164,8 +1178,8 @@
 
     <div id="drillControlRow" style="max-width:500px; margin:0 auto; width:100%; display:flex; justify-content:center; gap:0.75rem; flex-wrap:wrap;">
       <button id="drillReviewBtn" type="button" style="flex:1; min-width:120px; padding:0.6rem 1rem; border-radius:8px; background:rgba(239,68,68,0.25); border:1px solid #ef4444; color:#fca5a5; font-weight:600; cursor:pointer; font-size:0.9rem;">↺ Review (Back)</button>
-      <button id="drillPauseToggleBtn" type="button" style="padding:0.6rem 1rem; border-radius:8px; background:rgba(255,255,255,0.1); border:1px solid rgba(255,255,255,0.2); color:#fff; cursor:pointer; font-size:0.9rem;">⏸ Pause</button>
-      <button id="drillKnownBtn" type="button" style="flex:1; min-width:120px; padding:0.6rem 1rem; border-radius:8px; background:rgba(16,185,129,0.25); border:1px solid #10b981; color:#6ee7b7; font-weight:600; cursor:pointer; font-size:0.9rem;">✓ Known (Next)</button>
+      <button id="drillPauseToggleBtn" type="button" style="padding:0.6rem 1rem; border-radius:8px; background:rgba(255,255,255,0.1); border:1px solid rgba(255,255,255,0.2); color:#fff; cursor:pointer; font-size:0.9rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-pause"/></svg> Pause</button>
+      <button id="drillKnownBtn" type="button" style="flex:1; min-width:120px; padding:0.6rem 1rem; border-radius:8px; background:rgba(16,185,129,0.25); border:1px solid #10b981; color:#6ee7b7; font-weight:600; cursor:pointer; font-size:0.9rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-check"/></svg> Known (Next)</button>
     </div>
   </aside>
 

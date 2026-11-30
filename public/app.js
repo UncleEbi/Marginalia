@@ -14,6 +14,15 @@
   }
 })();
 
+// --- UI ICON SPRITE ---
+// Playback controls used to swap Unicode glyphs (▶ ⏸ 🔊 🔇 🌙) by assigning textContent,
+// which would erase an inline <svg>. This keeps the sprite reference and optional label.
+function setUiIcon(el, name, label) {
+  if (!el) return;
+  const svg = `<svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-${name}"/></svg>`;
+  el.innerHTML = label ? `${svg} ${label}` : svg;
+}
+
 // --- SUPABASE CONFIGURATION ---
 const SUPABASE_PROJECT_URL = "https://nnxphilhkhvwnitxvzdi.supabase.co";
 const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im5ueHBoaWxoa2h2d25pdHh2emRpIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTA5NzQzMDYsImV4cCI6MjEwNjU1MDMwNn0.LQetUHa6Os7UJl2NxvAph58vrvWNWbF_kcL9R2l-o3Y";
@@ -518,8 +527,8 @@ async function syncBookmarkToCloud(bookTitle, page, sentenceIdx, snippet) {
   } catch (e) { }
 }
 
-// One local note as the row user_annotations stores. The unique key is book, page, sentence and
-// kind; the account id always comes from the session, never from the annotation itself.
+// One local note as the row user_annotations stores. The unique key is book, page and sentence;
+// the account id always comes from the session, never from the annotation itself.
 function annotationCloudRow(ann, userId) {
   const updatedAt = Number(ann.updatedAt) || Date.now();
   return {
@@ -1473,7 +1482,7 @@ async function renderPaywallFallback(list) {
     section.className = 'pro-refill-section';
     const sectionTitle = document.createElement('div');
     sectionTitle.className = 'pro-refill-title';
-    sectionTitle.textContent = '⚡ Refill Credits (one-time)';
+    sectionTitle.innerHTML = '<svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-bolt"/></svg> Refill Credits (one-time)';
     section.appendChild(sectionTitle);
 
     packs.forEach((pack) => {
@@ -1557,7 +1566,7 @@ async function refreshProPriceLabels() {
   const monthly = planById(data, data && data.default_plan);
   if (monthly && profileUpgradeBtn) {
     // The default plan is the cheapest tier's monthly term, so this is the "from" price
-    profileUpgradeBtn.textContent = `🌟 Upgrade — from ${monthly.amount_display}/mo`;
+    profileUpgradeBtn.innerHTML = `<svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-star"/></svg> Upgrade — from ${monthly.amount_display}/mo`;
   }
 }
 
@@ -1619,7 +1628,7 @@ async function openPaywall() {
     section.className = 'pro-refill-section';
     const sectionTitle = document.createElement('div');
     sectionTitle.className = 'pro-refill-title';
-    sectionTitle.innerHTML = '⚡ Refill Credits <span style="font-weight:400; color:var(--text-muted);">one-time · non-expiring</span>';
+    sectionTitle.innerHTML = '<svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-bolt"/></svg> Refill Credits <span style="font-weight:400; color:var(--text-muted);">one-time · non-expiring</span>';
     section.appendChild(sectionTitle);
 
     refillPacks.forEach((pack) => {
@@ -3635,7 +3644,10 @@ function setDrawerOpen(open) {
     if ('inert' in sideDrawer) sideDrawer.inert = true;
   }
 }
-function openDrawer() { setDrawerOpen(true); }
+function openDrawer() {
+  setDrawerOpen(true);
+  renderContinueReading();
+}
 function closeDrawer() { setDrawerOpen(false); }
 setDrawerOpen(false); // start closed
 
@@ -3732,7 +3744,7 @@ function showInstallHelp(title, steps) {
     item = document.createElement('div');
     item.className = 'drawer-nav-item';
     item.id = 'navInstallPwa';
-    item.innerHTML = '<span aria-hidden="true">📲</span><span>Install App</span>';
+    item.innerHTML = '<span aria-hidden="true"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-install"/></svg></span><span>Install App</span>';
     body.appendChild(item);
   }
   item.style.display = 'flex'; // always visible (iPhone never fires the install event)
@@ -3798,18 +3810,127 @@ function shelfReadingMomentum(book) {
   return { percent, label };
 }
 
+// Opening a saved book is the same action whether it comes from the shelf list, the drawer's
+// continue card or the shelf's resume row, so it lives in one place.
+async function openShelfBook(book) {
+  stopAudio();
+  bookPages = repairSavedPages(book.pages);
+  bookChapters = (book.chapters || [{ title: "Beginning", pageIndex: 0 }])
+    .map(ch => ({ ...ch, title: repairMojibake(ch.title) }));
+  if (sleepTimerMode === 'chapter') clearSleepTimer(); // saved chapter boundary belongs to the old document
+  currentDocName = book.title;
+  currentPage = book.currentPage || 0;
+  currentSentenceIdx = book.currentSentenceIdx || 0;
+  docTitle.textContent = currentDocName;
+
+  const pdfBinary = book.originalPdf || (book.hasPdf ? await getPdfBinaryFromDB(book.title) : null);
+  if (pdfBinary) {
+    currentPdfBinary = pdfBinary;
+    pageViewPdfDoc = null;
+    if (pageViewToggleBtn) pageViewToggleBtn.style.display = 'inline-flex';
+  } else {
+    currentPdfBinary = null;
+    pageViewPdfDoc = null;
+    if (pageViewToggleBtn) pageViewToggleBtn.style.display = 'none';
+    closePageViewDrawer();
+  }
+
+  shelfModal.style.display = 'none';
+  refreshCurrentDocAnnotations().then(() => renderPage(currentPage));
+}
+
+// The book the reader was last in: the most recently updated one that actually has pages. Sorting
+// here rather than trusting the caller keeps the contract with the name, whatever order the shelf
+// arrives in; the filter copies first so the caller's list is left alone.
+function lastReadBook(books) {
+  return (books || [])
+    .filter((book) => Array.isArray(book.pages) && book.pages.length > 0)
+    .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0))[0] || null;
+}
+
+function buildContinueCard(book, kicker = 'Continue reading', options = {}) {
+  const momentum = shelfReadingMomentum(book);
+  const page = (Number(book.currentPage) || 0) + 1;
+  // The drawer is 290px wide: keep its line to what fits instead of wrapping under the progress bar.
+  const progress = options.compact
+    ? `${momentum.percent}% read`
+    : momentum.label;
+  const card = document.createElement('button');
+  card.type = 'button';
+  card.className = 'continue-card';
+  card.innerHTML = `
+    <span class="continue-card-icon" aria-hidden="true"><svg class="ui-icon"><use href="icons/ui-sprite.svg#i-book-open"/></svg></span>
+    <span class="continue-card-body">
+      <span class="continue-card-kicker">${escapeHtml(kicker)}</span>
+      <span class="continue-card-title">${escapeHtml(book.title)}</span>
+      <span class="continue-card-sub">Page ${page} of ${book.pages.length} · ${escapeHtml(progress)}</span>
+      <span class="shelf-progress-track" role="img" aria-label="${momentum.percent}% read"><span class="shelf-progress-fill" style="width:${momentum.percent}%"></span></span>
+    </span>
+    <svg class="ui-icon continue-card-arrow" aria-hidden="true"><use href="icons/ui-sprite.svg#i-arrow-right"/></svg>
+  `;
+  card.addEventListener('click', () => {
+    closeDrawer();
+    openShelfBook(book);
+  });
+  return card;
+}
+
+// Deleting a saved book is offered from both the resume row and the list row.
+async function removeShelfBook(book, mode) {
+  if (!confirm(`Remove "${book.title}" from My Shelf?`)) return;
+  await deleteBookFromShelf(book.id, book.title);
+  // The local delete is already done: the cloud row follows in the background so the shelf refresh
+  // never waits on auth or the network.
+  removeCloudProgressForBook(book.title);
+  showShelfModal(mode);
+}
+
+// The shelf's resume card keeps its delete control beside it: nesting a button inside the card's own
+// <button> would be invalid markup.
+function buildShelfResumeRow(book, mode) {
+  const row = document.createElement('div');
+  row.className = 'shelf-resume-row';
+  row.appendChild(buildContinueCard(book, 'Pick up where you left off'));
+
+  const del = document.createElement('button');
+  del.type = 'button';
+  del.className = 'shelf-delete-btn';
+  del.title = 'Delete document';
+  del.innerHTML = '<svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-trash"/></svg>';
+  del.addEventListener('click', () => removeShelfBook(book, mode));
+  row.appendChild(del);
+  return row;
+}
+
+// Re-read on every drawer open, so deleting a book, switching accounts or syncing a newer position
+// is reflected the next time the menu appears.
+async function renderContinueReading() {
+  const slot = document.getElementById('continueReadingSlot');
+  if (!slot) return;
+  const book = lastReadBook(await getAllBooksFromShelf());
+  slot.replaceChildren(...(book ? [buildContinueCard(book, 'Continue reading', { compact: true })] : []));
+}
+
 async function showShelfModal(mode = "shelf", options = {}) {
   closeDrawer();
   // Render from local data first. The shelf has to open instantly even with no network or a stalled
   // auth refresh; the cloud pull runs after the list is on screen (end of this function).
   const books = await getAllBooksFromShelf();
-  shelfModalTitle.textContent = mode === "recent" ? "🕒 Recent list" : "📚 My Shelf";
+  shelfModalTitle.innerHTML = mode === "recent"
+    ? '<svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-clock"/></svg> Recent list'
+    : '<svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-library"/></svg> My Shelf';
   shelfModalList.innerHTML = '';
 
   if (books.length === 0) {
     shelfModalList.innerHTML = '<div style="text-align:center; padding:2rem; color:var(--text-muted); font-size:0.85rem;">No books saved yet. Tap "Open" to load a file.</div>';
   } else {
-    const displayBooks = mode === "recent" ? books.slice(0, 5) : books;
+    const continueBook = lastReadBook(books);
+    if (continueBook) shelfModalList.appendChild(buildShelfResumeRow(continueBook, mode));
+
+    // The resume card above already is that book; listing it again underneath would show one title
+    // twice in the same modal.
+    const listedBooks = books.filter((book) => book !== continueBook);
+    const displayBooks = mode === "recent" ? listedBooks.slice(0, 5) : listedBooks;
     displayBooks.forEach(b => {
       const momentum = shelfReadingMomentum(b);
       const card = document.createElement('div');
@@ -3821,49 +3942,18 @@ async function showShelfModal(mode = "shelf", options = {}) {
           <span class="shelf-progress-track" role="img" aria-label="${momentum.percent}% read"><span class="shelf-progress-fill" style="width:${momentum.percent}%"></span></span>
         </div>
         <div class="shelf-action-group">
-          <button class="shelf-delete-btn" title="Delete document">🗑️</button>
+          <button class="shelf-delete-btn" title="Delete document"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-trash"/></svg></button>
           <span style="font-size:0.8rem; color:var(--accent); font-weight:600; padding:0.2rem 0.4rem;">Open →</span>
         </div>
       `;
 
       const delBtn = card.querySelector('.shelf-delete-btn');
-      delBtn.addEventListener('click', async (e) => {
+      delBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        if (confirm(`Remove "${b.title}" from My Shelf?`)) {
-          await deleteBookFromShelf(b.id, b.title);
-          // The local delete is already done: the cloud row follows in the background so the shelf
-          // refresh never waits on auth or the network.
-          removeCloudProgressForBook(b.title);
-          showShelfModal(mode);
-        }
+        removeShelfBook(b, mode);
       });
 
-      card.addEventListener('click', async () => {
-        stopAudio();
-        bookPages = repairSavedPages(b.pages);
-        bookChapters = (b.chapters || [{ title: "Beginning", pageIndex: 0 }])
-          .map(ch => ({ ...ch, title: repairMojibake(ch.title) }));
-        if (sleepTimerMode === 'chapter') clearSleepTimer(); // saved chapter boundary belongs to the old document
-        currentDocName = b.title;
-        currentPage = b.currentPage || 0;
-        currentSentenceIdx = b.currentSentenceIdx || 0;
-        docTitle.textContent = currentDocName;
-
-        const pdfBinary = b.originalPdf || (b.hasPdf ? await getPdfBinaryFromDB(b.title) : null);
-        if (pdfBinary) {
-          currentPdfBinary = pdfBinary;
-          pageViewPdfDoc = null;
-          if (pageViewToggleBtn) pageViewToggleBtn.style.display = 'inline-flex';
-        } else {
-          currentPdfBinary = null;
-          pageViewPdfDoc = null;
-          if (pageViewToggleBtn) pageViewToggleBtn.style.display = 'none';
-          closePageViewDrawer();
-        }
-
-        shelfModal.style.display = 'none';
-        refreshCurrentDocAnnotations().then(() => renderPage(currentPage));
-      });
+      card.addEventListener('click', () => openShelfBook(b));
 
       shelfModalList.appendChild(card);
     });
@@ -3887,6 +3977,28 @@ async function showShelfModal(mode = "shelf", options = {}) {
 
 navRecentList.addEventListener('click', () => showShelfModal("recent"));
 navMyShelf.addEventListener('click', () => showShelfModal("shelf"));
+
+// One tap from the reading view back into the library, for returning readers who should not have
+// to open the menu to find the book they were in the middle of.
+const openShelfBtn = document.getElementById('openShelfBtn');
+if (openShelfBtn) openShelfBtn.addEventListener('click', () => showShelfModal('shelf'));
+
+// Reading progress hairline under the header: the always-visible answer to "how far in am I?".
+const readingProgressBar = document.getElementById('readingProgressBar');
+const readingScroller = document.querySelector('main');
+if (readingProgressBar && readingScroller) {
+  let progressFrame = 0;
+  const paintReadingProgress = () => {
+    progressFrame = 0;
+    const max = readingScroller.scrollHeight - readingScroller.clientHeight;
+    const pct = max > 0 ? Math.min(100, Math.max(0, (readingScroller.scrollTop / max) * 100)) : 0;
+    readingProgressBar.style.width = `${pct}%`;
+  };
+  readingScroller.addEventListener('scroll', () => {
+    if (!progressFrame) progressFrame = requestAnimationFrame(paintReadingProgress);
+  }, { passive: true });
+  paintReadingProgress();
+}
 
 const importModal = document.getElementById('importModal');
 const importChooseFileBtn = document.getElementById('importChooseFileBtn');
@@ -3986,7 +4098,7 @@ async function showBookmarksModal(options = {}) {
           <span class="shelf-card-sub" style="font-style:italic;">"${escapeHtml((m.snippet || '').slice(0, 42))}..."</span>
         </div>
         <div class="shelf-action-group">
-          <button class="shelf-delete-btn" title="Delete bookmark">🗑️</button>
+          <button class="shelf-delete-btn" title="Delete bookmark"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-trash"/></svg></button>
           <span style="font-size:0.8rem; color:var(--accent); font-weight:600; padding:0.2rem 0.4rem;">Jump →</span>
         </div>
       `;
@@ -4074,7 +4186,7 @@ async function showAnnotationsModal() {
           ${isConflictCopy ? '<span class="annotation-conflict-hint">Both devices changed this note before they synced. This is the version that lost; delete it if you do not want to keep it.</span>' : ''}
         </div>
         <div class="shelf-action-group">
-          <button class="shelf-delete-btn" title="Delete note">🗑️</button>
+          <button class="shelf-delete-btn" title="Delete note"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-trash"/></svg></button>
           <span style="font-size:0.8rem; color:var(--accent); font-weight:600; padding:0.2rem 0.4rem;">Jump →</span>
         </div>
       `;
@@ -4856,7 +4968,7 @@ function pauseAudioDrill() {
   // Settle the card's pending timer or utterance so its await finishes while paused, instead of
   // hanging on a cleared timeout until the page is closed.
   releaseDrillCardWaits();
-  if (drillPauseToggleBtn) drillPauseToggleBtn.textContent = '▶ Resume';
+  if (drillPauseToggleBtn) drillPauseToggleBtn.innerHTML = '<svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-play"/></svg> Resume';
   syncMediaSessionState(false);
   showToast('Audio drill paused.');
 }
@@ -4864,7 +4976,7 @@ function pauseAudioDrill() {
 function resumeAudioDrill() {
   if (!isAudioDrillActive || !isAudioDrillPaused) return;
   isAudioDrillPaused = false;
-  if (drillPauseToggleBtn) drillPauseToggleBtn.textContent = '⏸ Pause';
+  if (drillPauseToggleBtn) drillPauseToggleBtn.innerHTML = '<svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-pause"/></svg> Pause';
   syncMediaSessionState(true);
   showToast('Audio drill resumed.');
   runDrillCard(drillIndex); // continues the beat the pause interrupted
@@ -5469,17 +5581,18 @@ async function getFreshAuthToken() {
 // The badge is an icon plus a label. Narrow phones hide the label in CSS and keep the icon, so the
 // account control still fits in the header next to Open / Search / Summary.
 function setCreditBadge(icon, label) {
-  creditDisplay.innerHTML =
-    `<span class="user-avatar-mini">${escapeHtml(icon)}</span>` +
-    `<span class="credit-label">${escapeHtml(label)}</span>`;
+  // A signed-in reader gets their initial as a monogram; signed-out states get no avatar at all.
+  // The old emoji avatars (👤 ⚡ 🔑) were the last glyphs leaking into the otherwise drawn chrome.
+  const monogram = icon ? `<span class="user-avatar-mini">${escapeHtml(icon)}</span>` : '';
+  creditDisplay.innerHTML = monogram + `<span class="credit-label">${escapeHtml(label)}</span>`;
 }
 
 async function updateAuthBadge(explicitRemaining = null) {
   const hasByok = Boolean(localStorage.getItem('marginalia_byok_openai') || localStorage.getItem('marginalia_byok_eleven'));
 
   if (!supabaseClient) {
-    if (hasByok) setCreditBadge('🔑', 'BYOK Active');
-    else setCreditBadge('⚡', 'Free Tier');
+    if (hasByok) setCreditBadge('', 'BYOK Active');
+    else setCreditBadge('', 'Free Tier');
     drawerUserTitle.textContent = "Marginalia Library";
     drawerUserSubtitle.textContent = "Tap to sign in";
     return;
@@ -5512,8 +5625,8 @@ async function updateAuthBadge(explicitRemaining = null) {
     const remaining = profile ? profile.neural_chars_remaining : 5000;
     setCreditBadge(initial, String(remaining.toLocaleString()));
   } else {
-    if (hasByok) setCreditBadge('🔑', 'BYOK Active');
-    else setCreditBadge('👤', 'Sign In');
+    if (hasByok) setCreditBadge('', 'BYOK Active');
+    else setCreditBadge('', 'Sign In');
     drawerUserTitle.textContent = "Marginalia Library";
     drawerUserSubtitle.textContent = "Tap to sign in";
     resetProfileModalPlaceholders();
@@ -6568,7 +6681,7 @@ async function playCurrentSentence() {
   }
 
   highlightActiveSentence();
-  mainPlayToggle.textContent = '⏸';
+  setUiIcon(mainPlayToggle, 'pause');
   updateMediaMetadata();
   syncMediaSessionState(true);
 
@@ -7864,7 +7977,7 @@ async function exportAudioForSentences(sentences, titlePrefix) {
 
   const engine = activeEngine;
   // Studio downloads a .wav, the cloud voice an .mp3: say which one this export is actually making.
-  if (titleEl) titleEl.textContent = `⬇️ Exporting Audio (${engine === 'wasm' ? '.wav' : '.mp3'})`;
+  if (titleEl) titleEl.innerHTML = `<svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-download"/></svg> Exporting Audio (${engine === 'wasm' ? '.wav' : '.mp3'})`;
   const cacheEngine = engine === 'wasm' ? wasmCacheEngine() : engine;
   const voiceId = (engine === 'wasm' && (!voicePicker.value || !['heart', 'michael', 'emma'].includes(voicePicker.value)))
     ? 'heart'
@@ -8547,7 +8660,7 @@ function scheduleWasmClauseStream(audioCtx, stream, opts) {
 
 function stopAudio() {
   isPlaying = false;
-  mainPlayToggle.textContent = '▶';
+  setUiIcon(mainPlayToggle, 'play');
   syncMediaSessionState(false);
   cancelAllSpeech();
   document.querySelectorAll('.word').forEach(el => el.classList.remove('active-word'));
@@ -8794,7 +8907,7 @@ volumeSlider.addEventListener('input', () => {
   if (typeof wasmGainNode !== 'undefined' && wasmGainNode && wasmGainNode.gain) {
     wasmGainNode.gain.value = playbackVolume;
   }
-  volumeToggleBtn.textContent = playbackVolume === 0 ? '🔇' : '🔊';
+  setUiIcon(volumeToggleBtn, playbackVolume === 0 ? 'mute' : 'volume');
 });
 
 // The clock advances during playback; background tabs throttle timers, so 1s is plenty.
@@ -8826,15 +8939,15 @@ function formatClock(ms) {
 function updateSleepTimerUI() {
   if (sleepTimerMode === 'minutes') {
     const left = formatClock(sleepTimerEndsAt - Date.now());
-    sleepTimerBtn.textContent = `🌙 ${left}`;
+    setUiIcon(sleepTimerBtn, 'moon', left);
     sleepTimerBtn.classList.add('active');
     sleepTimerStatus.textContent = `Timer running — playback stops in ${left}.`;
   } else if (sleepTimerMode === 'chapter') {
-    sleepTimerBtn.textContent = '🌙 Ch.';
+    setUiIcon(sleepTimerBtn, 'moon', 'Ch.');
     sleepTimerBtn.classList.add('active');
     sleepTimerStatus.textContent = 'Timer running — playback stops at the end of the current chapter.';
   } else {
-    sleepTimerBtn.textContent = '🌙';
+    setUiIcon(sleepTimerBtn, 'moon');
     sleepTimerBtn.classList.remove('active');
     sleepTimerStatus.textContent = 'No sleep timer set.';
   }
@@ -10177,7 +10290,7 @@ applyReaderPreferences({
 
 // Bottom dock: restore the saved volume and prime the time display.
 volumeSlider.value = String(Math.round(playbackVolume * 100));
-volumeToggleBtn.textContent = playbackVolume === 0 ? '🔇' : '🔊';
+setUiIcon(volumeToggleBtn, playbackVolume === 0 ? 'mute' : 'volume');
 audioElement.volume = playbackVolume;
 
 initIndexedDB()

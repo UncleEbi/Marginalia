@@ -8,7 +8,7 @@ const read = (rel) => readFileSync(fileURLToPath(new URL(`../${rel}`, import.met
 test('public/index.html includes pageViewToggleBtn and pageViewDrawer elements', () => {
   const html = read('public/index.html');
   assert.match(html, /id="pageViewToggleBtn"/, 'pageViewToggleBtn exists');
-  assert.match(html, /📄 Page View/, 'Page View label exists');
+  assert.match(html, /href="icons\/ui-sprite\.svg#i-page"\/><\/svg> Page View/, 'Page View label exists (sprite icon + text)');
   assert.match(html, /id="pageViewDrawer"/, 'pageViewDrawer exists');
   assert.match(html, /id="pageViewCanvas"/, 'pageViewCanvas exists');
   assert.match(html, /id="pageViewAutoFollow"/, 'pageViewAutoFollow checkbox exists');
@@ -34,7 +34,7 @@ test('public/app.js handles original PDF binary storage and drawer visibility', 
   assert.match(app, /pageViewToggleBtn\.style\.display\s*=\s*'none'/, 'hides button when no PDF binary is present');
   assert.match(app, /savePdfBinaryToDB\(title, options\.originalPdf\)/, 'stores the PDF binary away from the shelf record');
   assert.match(app, /createObjectStore\("pdf_binaries"/, 'a dedicated pdf_binaries store holds the binaries');
-  assert.match(app, /getPdfBinaryFromDB\(b\.title\)/, 'the binary is loaded only when the book is opened');
+  assert.match(app, /getPdfBinaryFromDB\(book\.title\)/, 'the binary is loaded only when the book is opened');
 });
 
 test('public/app.js renders high-DPI canvas and cancels in-flight render tasks', () => {
