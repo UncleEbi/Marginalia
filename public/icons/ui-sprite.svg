@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Marginalia UI icon sprite: 24px grid, 2px stroke, round caps, painted with currentColor.
+     Referenced from markup and app.js as icons/ui-sprite.svg#i-<name>. One file instead of
+     ~190 inline <symbol> copies, and it is pre-cached by the service worker. -->
+<svg xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4.3-4.3"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.2v13.6L19 12 8 5.2Z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6.8" y="5" width="3.2" height="14" rx="1.4" fill="currentColor" stroke="none"/><rect x="14" y="5" width="3.2" height="14" rx="1.4" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-volume" viewBox="0 0 24 24"><path d="M11 5.5 6.8 9H4v6h2.8L11 18.5V5.5Z"/><path d="M15.2 9.2a4 4 0 0 1 0 5.6"/><path d="M17.8 6.6a7.6 7.6 0 0 1 0 10.8"/></symbol>
+  <symbol id="i-mute" viewBox="0 0 24 24"><path d="M11 5.5 6.8 9H4v6h2.8L11 18.5V5.5Z"/><path d="M16 10l4 4M20 10l-4 4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14.6A8.6 8.6 0 1 1 9.4 3.5a8.6 8.6 0 0 0 11.1 11.1Z"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h8M16 7h4M4 17h4M12 17h8"/><circle cx="14" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8h.01"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M6.5 4h11v16l-5.5-4.2L6.5 20V4Z"/></symbol>
+  <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="M19 12H5M11 18l-6-6 6-6"/></symbol>
+  <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.6"/><path d="M5 20a7 7 0 0 1 14 0"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+  <symbol id="i-library" viewBox="0 0 24 24"><path d="M4.5 6h3.5v13H4.5zM10 6h3.5v13H10z"/><path d="M16.6 7.4l3.3 1-3.4 12-3.3-1z"/></symbol>
+  <symbol id="i-book-open" viewBox="0 0 24 24"><path d="M3 5.5c3-1.4 6-1.4 9 0 3-1.4 6-1.4 9 0V18c-3-1.4-6-1.4-9 0-3-1.4-6-1.4-9 0V5.5Z"/><path d="M12 5.5V18"/></symbol>
+  <symbol id="i-folder-open" viewBox="0 0 24 24"><path d="M3.4 11V7.2A2.2 2.2 0 0 1 5.6 5h3.9l2.1 2.2h6.8a2.2 2.2 0 0 1 2.2 2.2V11"/><path d="M3 11h18l-1.8 7.2a1.6 1.6 0 0 1-1.55 1.2H6.35a1.6 1.6 0 0 1-1.55-1.2L3 11Z"/></symbol>
+  <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M11 4.5l1.6 4.1 4.1 1.6-4.1 1.6L11 15.9 9.4 11.8 5.3 10.2l4.1-1.6L11 4.5Z"/><path d="M18.6 15.4l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7.7-1.8Z"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v10M8 10.5 12 14.5l4-4"/><path d="M5 19h14"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 4l2.4 5.1 5.6.8-4.1 3.9 1 5.6L12 16.7l-4.9 2.7 1-5.6L4 9.9l5.6-.8L12 4Z"/></symbol>
+  <symbol id="i-page" viewBox="0 0 24 24"><path d="M7 3h6l4 4v14H7V3Z"/><path d="M13 3v4h4"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 3.5a3 3 0 0 1 3 3v4.5a3 3 0 0 1-6 0V6.5a3 3 0 0 1 3-3Z"/><path d="M6.5 11a5.5 5.5 0 0 0 11 0"/><path d="M12 16.5V20M9.5 20.5h5"/></symbol>
+  <symbol id="i-question" viewBox="0 0 24 24"><path d="M9.2 9a2.9 2.9 0 1 1 4 2.7c-.8.3-1.2 1-1.2 1.9v.7"/><path d="M12 18h.01"/></symbol>
+  <symbol id="i-highlight" viewBox="0 0 24 24"><path d="M4 20h5l9-9-5-5-9 9v5Z"/><path d="M13 6l5 5"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4H6.5A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9"/></symbol>
+  <symbol id="i-numbers" viewBox="0 0 24 24"><path d="M6.5 4 4.5 20M13 4l-2 16M18 4l-2 16M3.5 9h17M2.5 15h17"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V5M8 8.5 12 4.5l4 4"/><path d="M5 19h14"/></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24"><circle cx="18" cy="5.5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="18.5" r="2.5"/><path d="M8.2 10.8 15.8 6.7M8.2 13.2l7.6 4.1"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="8" r="4"/><path d="M11 11l8 8M16.5 15.5l1.5 1.5 2-2"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13.5 3 6 13.5h5L9.5 21 19 10.5h-5L13.5 3Z"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9.5 7V4.5h5V7"/><path d="M6.5 7l1 13h9l1-13M10 11v6M14 11v6"/></symbol>
+  <symbol id="i-chapters" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></symbol>
+  <symbol id="i-note" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6V3Z"/><path d="M14 3v4h4M9 12h6M9 16h6"/></symbol>
+  <symbol id="i-study" viewBox="0 0 24 24"><path d="M12 4 2.5 9 12 14l9.5-5L12 4Z"/><path d="M6 11.5V17c0 1.7 2.7 3 6 3s6-1.3 6-3v-5.5"/></symbol>
+  <symbol id="i-headphone" viewBox="0 0 24 24"><path d="M20 15v-3a8 8 0 0 0-16 0v3"/><rect x="3" y="14" width="4" height="6" rx="1.6"/><rect x="17" y="14" width="4" height="6" rx="1.6"/></symbol>
+  <symbol id="i-bulb" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 1 3.5 10.9V17h-7v-3.1A6 6 0 0 1 12 3Z"/><path d="M9.5 20h5"/></symbol>
+  <symbol id="i-install" viewBox="0 0 24 24"><path d="M12 4v9M8.5 10 12 13.5 15.5 10"/><path d="M4.5 16v2.5A2.5 2.5 0 0 0 7 21h10a2.5 2.5 0 0 0 2.5-2.5V16"/></symbol>
+</svg>

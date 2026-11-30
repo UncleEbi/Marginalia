@@ -2,7 +2,7 @@
 // The app shell is served network-first with the cache only as an offline fallback. It used to be
 // cache-first, which froze installed phones on whatever app.js they first downloaded: EPUB parser
 // fixes never reached them until the cache version changed, and even then only after a reload.
-const VERSION = 'marginalia-v4';
+const VERSION = 'marginalia-v7';
 const SHELL = [
   './',
   './index.html',
@@ -14,7 +14,8 @@ const SHELL = [
   './icons/apple-touch-icon.png',
   './icons/icon-192.png',
   './icons/icon-512.png',
-  './icons/icon-maskable-512.png'
+  './icons/icon-maskable-512.png',
+  './icons/ui-sprite.svg'
 ];
 // Same-origin files that must revalidate on every load (navigation requests match by mode).
 const NETWORK_FIRST_PATHS = new Set(['/', '/index.html', '/style.css', '/app.js', '/pdf-extract.js', '/tts-worker.js']);
