@@ -308,6 +308,7 @@ async function drainQueue() {
                 text: chunk.text,
                 pcmBuffer: copy.buffer,
                 sampleRate: chunk.sampleRate,
+                synthMs: chunk.synthMs,
                 final: chunk.final
               },
               [copy.buffer]

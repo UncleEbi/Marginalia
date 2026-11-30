@@ -97,6 +97,11 @@ test('the worker measures inference and the page records that measurement', () =
   const worker = readFileSync(fileURLToPath(new URL('../public/tts-worker.js', import.meta.url)), 'utf8');
   assert.match(worker, /const startedAt = nowMs\(\);/, 'each generate call is timed where it runs');
   assert.match(worker, /synthMs,\n\s*final: i === parts\.length - 1/, 'each clause carries its own inference time');
+  assert.match(
+    worker,
+    /sampleRate: chunk\.sampleRate,\s*\n\s*synthMs: chunk\.synthMs,/,
+    'the posted clause message carries that measurement to the page'
+  );
   assert.match(worker, /synthMs: out\.synthMs,\n\s*queuedMs/, 'the job result carries the total and the wait once');
   assert.match(worker, /enqueuedAt: nowMs\(\)/, 'queue wait is timed from enqueue');
 
