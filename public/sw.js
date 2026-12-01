@@ -2,7 +2,11 @@
 // The app shell is served network-first with the cache only as an offline fallback. It used to be
 // cache-first, which froze installed phones on whatever app.js they first downloaded: EPUB parser
 // fixes never reached them until the cache version changed, and even then only after a reload.
-const VERSION = 'marginalia-v7';
+// v8: the home-screen icons were re-drawn (full-bleed, centred, maskable-safe).
+// v9: every icon, favicon and splash is now rendered from the original mark (artifacts/gen/mark.cjs)
+//     instead of a redrawn approximation. Icons are cached cache-first, so the version has to change
+//     or an installed app keeps the old ones.
+const VERSION = 'marginalia-v9';
 const SHELL = [
   './',
   './index.html',
