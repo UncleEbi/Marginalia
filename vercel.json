@@ -6,6 +6,14 @@
   },
   "rewrites": [
     {
+      "source": "/p/:token/og.png",
+      "destination": "/api/pack-image"
+    },
+    {
+      "source": "/p/:token",
+      "destination": "/api/pack"
+    },
+    {
       "source": "/.well-known/apple-developer-merchantid-domain-association",
       "destination": "/api/apple-pay-verification"
     }

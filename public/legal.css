@@ -1,0 +1,110 @@
+/* style.css lays the app out as a flex shell; these pages are plain documents, so they reset
+   the flow and lay out one reading column. */
+body.legal-body {
+  display: block;
+  width: auto;
+  min-height: 100vh;
+  margin: 0;
+  background: var(--bg-main);
+}
+
+/* The shell pins the document to the viewport and hides the overflow, because in the app nothing
+   scrolls except the reader panel. These pages are normal documents: without this they cannot
+   scroll past the first screen, and the rest of a long pack (or a long policy) is unreachable.
+   Only legal and pack pages load this stylesheet, so the app is unaffected. */
+html,
+body.legal-body {
+  height: auto;
+  overflow: visible;
+}
+
+/* Shared styling for the small static pages (privacy, terms, 404). They link style.css first, so the
+   theme tokens, fonts and colours come from the same place as the app; this file only lays out the
+   reading column. */
+
+.legal-page {
+  display: block;
+  max-width: 672px;
+  margin: 0 auto;
+  padding: 3.25rem 1.25rem 4.5rem;
+  font-family: var(--font-ui);
+  color: var(--text-main);
+}
+
+.legal-page h1 {
+  font-family: var(--font-reader);
+  font-size: 2rem;
+  line-height: 1.2;
+  margin: 0 0 0.4rem;
+  letter-spacing: -0.01em;
+}
+
+.legal-page h2 {
+  font-family: var(--font-ui);
+  font-size: 0.95rem;
+  letter-spacing: 0.02em;
+  margin: 2.1rem 0 0.5rem;
+}
+
+.legal-page p,
+.legal-page li {
+  font-size: 0.94rem;
+  line-height: 1.7;
+  color: var(--text-main);
+  margin: 0 0 0.85rem;
+}
+
+.legal-page ul {
+  padding-left: 1.15rem;
+  margin: 0 0 1rem;
+}
+
+.legal-page li { margin-bottom: 0.35rem; }
+
+.legal-page .legal-meta {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  margin-bottom: 1.6rem;
+}
+
+.legal-page .legal-rule {
+  height: 1px;
+  border: 0;
+  background: var(--hairline);
+  margin: 1.9rem 0;
+}
+
+.legal-page a {
+  color: var(--accent);
+  text-underline-offset: 2px;
+}
+
+.legal-page .legal-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--accent);
+  text-decoration: none;
+  margin-bottom: 1.6rem;
+}
+
+.legal-page .legal-back .ui-icon {
+  width: 16px;
+  height: 16px;
+}
+
+/* The 404 uses the same column with less copy. */
+.legal-page.legal-notfound {
+  padding-top: 22vh;
+}
+
+.legal-page.legal-notfound h1 {
+  font-size: 1.6rem;
+}
+
+@media (max-width: 480px) {
+  .legal-page { padding: 2.25rem 1.15rem 3.5rem; }
+  .legal-page h1 { font-size: 1.7rem; }
+}

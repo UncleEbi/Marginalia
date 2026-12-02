@@ -1,0 +1,171 @@
+/* The shared Study Pack page (served by api/pack.js at /p/<token>).
+   It is a reading page, not the app: it links style.css for the theme tokens and legal.css for the
+   reading column, and everything below is only what a pack needs. */
+
+.pack-page {
+  padding-bottom: 5rem;
+}
+
+.pack-eyebrow {
+  font-size: 0.72rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--accent);
+  font-weight: 700;
+  margin: 0 0 0.5rem;
+}
+
+.pack-page h1 {
+  overflow-wrap: anywhere;
+}
+
+.pack-actions {
+  margin: 1.4rem 0 0.5rem;
+}
+
+/* Selector has to out-rank legal.css's ".legal-page a", which would otherwise paint the label in
+   the accent colour on an accent background: an orange pill with invisible text. */
+.pack-page a.pack-cta {
+  display: inline-block;
+  padding: 0.72rem 1.15rem;
+  border-radius: var(--radius-sm);
+  background: var(--accent-fill);
+  color: #fff;
+  font-family: var(--font-ui);
+  font-size: 0.9rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.pack-page a.pack-cta:hover,
+.pack-page a.pack-cta:focus-visible {
+  background: var(--accent-active);
+  color: #fff;
+}
+
+.pack-page .pack-count {
+  font-weight: 400;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.pack-text {
+  font-family: var(--font-reader);
+  font-size: var(--reader-font-size);
+  line-height: 1.75;
+  color: var(--text-main);
+}
+
+.pack-text .pack-sentence {
+  margin: 0 0 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.pack-figure {
+  margin: 1.5rem 0;
+  padding: 0;
+}
+
+.pack-figure img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+}
+
+.pack-figure figcaption {
+  margin-top: 0.5rem;
+  font-family: var(--font-ui);
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.pack-notes {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 1rem;
+}
+
+.pack-note {
+  border-left: 3px solid var(--accent-line);
+  background: var(--accent-soft);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  padding: 0.7rem 0.9rem;
+  margin-bottom: 0.7rem;
+}
+
+.pack-note blockquote {
+  margin: 0 0 0.45rem;
+  padding: 0;
+  border: 0;
+  font-family: var(--font-reader);
+  font-style: italic;
+  font-size: 0.92rem;
+  color: var(--text-muted);
+}
+
+.pack-note p {
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: 0.88rem;
+  line-height: 1.6;
+}
+
+/* The three note colours the app offers, as a left rule on the same soft wash. */
+.pack-note-mint { border-left-color: #10b981; background: rgba(16, 185, 129, 0.10); }
+.pack-note-rose { border-left-color: #e11d48; background: rgba(225, 29, 72, 0.09); }
+.pack-note-amber { border-left-color: #d97706; background: rgba(217, 119, 6, 0.10); }
+
+.pack-terms {
+  margin: 0 0 1rem;
+  padding: 0;
+}
+
+.pack-term {
+  padding: 0.65rem 0;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.pack-term:last-child {
+  border-bottom: 0;
+}
+
+.pack-term dt {
+  font-family: var(--font-ui);
+  font-weight: 600;
+  font-size: 0.92rem;
+  margin-bottom: 0.2rem;
+}
+
+.pack-term .pack-pos {
+  font-weight: 400;
+  font-style: italic;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
+.pack-term dd {
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: 0.88rem;
+  line-height: 1.6;
+  color: var(--text-main);
+}
+
+.pack-empty {
+  font-family: var(--font-ui);
+  font-size: 0.88rem;
+  line-height: 1.6;
+  color: var(--text-muted);
+  background: var(--accent-soft);
+  border-radius: var(--radius-sm);
+  padding: 0.8rem 0.9rem;
+}
+
+.pack-footer {
+  font-family: var(--font-ui);
+  font-size: 0.82rem;
+  line-height: 1.65;
+  color: var(--text-muted);
+}
