@@ -112,6 +112,10 @@ self.addEventListener('fetch', (e) => {
 
   if (url.origin === self.location.origin) {
     const isNavigation = req.mode === 'navigate';
+    // A shared Study Pack page (/p/<token>) is rendered by the server with that pack's own title and
+    // link preview, and it is not the app: leave it to the browser rather than cache it under
+    // './index.html', which would replace the offline app with whoever's notes were last opened.
+    if (isNavigation && url.pathname.startsWith('/p/')) return;
     if (isNavigation || NETWORK_FIRST_PATHS.has(url.pathname)) {
       const cacheKey = isNavigation ? './index.html' : req;
       e.respondWith(
