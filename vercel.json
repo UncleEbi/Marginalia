@@ -15,6 +15,17 @@
       ],
       "destination": "https://marginalia-rme.vercel.app/$1",
       "permanent": true
+    },
+    {
+      "source": "/(.*)",
+      "has": [
+        {
+          "type": "host",
+          "value": "marginalia-git-main-ebi12.vercel.app"
+        }
+      ],
+      "destination": "https://marginalia-rme.vercel.app/$1",
+      "permanent": true
     }
   ],
   "rewrites": [
