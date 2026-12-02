@@ -5662,6 +5662,8 @@ function renderTurnstileWidget() {
   if (!turnstileReady() || turnstileWidgetId !== null) return false;
   turnstileWidgetId = window.turnstile.render(turnstileWidgetEl, {
     sitekey: TURNSTILE_SITE_KEY,
+    // /api/auth requires siteverify to report this action back unchanged.
+    action: 'auth',
     callback: (token) => { captchaToken = token || ''; },
     'expired-callback': () => { captchaToken = ''; },
     'error-callback': () => { captchaToken = ''; }

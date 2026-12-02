@@ -22,12 +22,44 @@ import { supabaseAnonConfig } from './_lib/supabase.js';
 
 const ACTIONS = new Set(['signin', 'signup', 'reset', 'update-password']);
 
+// The widget is rendered with this action, and siteverify must report it back unchanged.
+const TURNSTILE_ACTION = 'auth';
+
+// The frontend hostnames this deployment accepts. A token minted on another host must not unlock
+// our auth endpoint, so the allowlist is required whenever a secret is configured. A production
+// value never includes localhost or 127.0.0.1.
+function turnstileHostnames() {
+  return new Set(
+    (process.env.TURNSTILE_HOSTNAMES ?? '')
+      .split(',')
+      .map((hostname) => hostname.trim())
+      .filter(Boolean)
+  );
+}
+
+function turnstileSecret() {
+  return process.env.TURNSTILE_SECRET || process.env.TURNSTILE_SECRET_KEY || '';
+}
+
+// A half-configured Turnstile (secret set, no allowed hostnames) can never accept a token: every
+// attempt would be refused as a missing challenge, which reads to the reader like their own failure.
+// This is an operator error, so it is reported as one.
+function turnstileMisconfiguration() {
+  if (!turnstileSecret()) return null; // Turnstile not set up yet: nothing to verify.
+  if (turnstileHostnames().size > 0) return null;
+  return 'Turnstile is misconfigured: TURNSTILE_SECRET is set but TURNSTILE_HOSTNAMES is empty. ' +
+    'Set TURNSTILE_HOSTNAMES to the comma-separated hostnames that serve the widget.';
+}
+
 async function verifyTurnstile(token, ip) {
-  const secret = process.env.TURNSTILE_SECRET_KEY;
+  const secret = turnstileSecret();
   // No secret configured (local development, or Turnstile not set up yet): nothing to verify.
   if (!secret) return { ok: true, skipped: true };
 
-  const missing = !token || typeof token !== 'string' || !token.trim();
+  const hostnames = turnstileHostnames();
+  if (hostnames.size === 0) throw new Error('TURNSTILE_HOSTNAMES is empty');
+
+  const missing = typeof token !== 'string' || !token.trim() || token.length > 2048;
   if (missing) return { ok: false, reason: 'missing' };
 
   try {
@@ -36,10 +68,15 @@ async function verifyTurnstile(token, ip) {
     const response = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      signal: AbortSignal.timeout(10_000),
       body
     });
     const data = await response.json().catch(() => null);
-    return { ok: Boolean(data && data.success), reason: data && data.success ? null : 'failed' };
+    // A success is only ours: it must carry the action we asked for and come from one of our hosts.
+    const valid = Boolean(
+      data && data.success === true && data.action === TURNSTILE_ACTION && hostnames.has(data.hostname)
+    );
+    return { ok: valid, reason: valid ? null : 'failed' };
   } catch (err) {
     // Cloudflare unreachable: fail closed for auth rather than letting the attempt through.
     console.error('Turnstile verification failed:', err.message);
@@ -80,6 +117,14 @@ export default async function handler(req, res) {
   }
   if (isPasswordUpdate && (!accessToken || accessToken.length > 4096)) {
     return res.status(400).json({ error: 'This reset link is missing its session. Request a new one.' });
+  }
+
+  // Refuse a half-configured Turnstile before the rate limiter, so the operator sees the real cause
+  // (a 503 naming the missing setting) rather than a challenge error or a rate-limit outage.
+  const turnstileProblem = isPasswordUpdate ? null : turnstileMisconfiguration();
+  if (turnstileProblem) {
+    console.error(`[auth] ${turnstileProblem}`);
+    return res.status(503).json({ error: `Server error: ${turnstileProblem}` });
   }
 
   const ip = clientIp(req);
