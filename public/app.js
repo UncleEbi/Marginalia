@@ -5842,6 +5842,16 @@ async function submitAuth(action) {
     }
 
     if (!res.ok) {
+      // A Turnstile-protected deployment answers the first attempt with requireCaptcha, before any
+      // password is checked. That is not a failed sign-in: show the challenge straight away, because
+      // the message the reader just got tells them to complete something that was never on screen.
+      if (data.requireCaptcha) {
+        showCaptchaChallenge();
+        // A token that was sent and refused cannot be used again, so start the widget over.
+        resetCaptchaChallenge();
+        showAuthAlert(data.error || 'Please complete the verification challenge below.', 'error');
+        return;
+      }
       authFailures += 1;
       if (authFailures >= 3) showCaptchaChallenge();
       else resetCaptchaChallenge();
