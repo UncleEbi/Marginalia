@@ -3408,7 +3408,9 @@ async function shareCurrentStudyPack() {
     }
 
     const data = await res.json();
-    const shareUrl = data.shareUrl || `${window.location.origin}/?pack=${data.shareToken}`;
+    // The server already mints the canonical /p/<token> link (the page link previews can read).
+    // The fallback matches it rather than the app shell.
+    const shareUrl = data.shareUrl || `${window.location.origin}/p/${data.shareToken}`;
 
     if (studyPackShareResult && studyPackShareUrl) {
       studyPackShareResult.style.display = 'block';

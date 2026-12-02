@@ -42,10 +42,19 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Marginalia" />
 
-  <!-- App Icons -->
-  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
-  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
-  <link rel="icon" type="image/png" sizes="512x512" href="icons/icon-512.png" />
+  <!-- App Icons. Absolute paths, so they still resolve if this document is served from a nested
+       path; /favicon.ico is first because a browser that asks for it implicitly must get the real
+       mark, not a 404. The SVG is what modern browsers use in the tab, the PNGs cover the ones
+       that do not read it. Every source is a full-bleed square with the mark centred: the home
+       screen applies its own mask on iOS and Android, so baked-in rounded corners would be
+       double-masked. -->
+  <link rel="icon" href="/favicon.ico" sizes="32x32" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/icons/icon-32.png" />
+  <link rel="icon" type="image/png" sizes="16x16" href="/icons/icon-16.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
+  <link rel="icon" type="image/png" sizes="512x512" href="/icons/icon-512.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
 
   <!-- Launch screens (apple-touch-startup-image): one image per device viewport and orientation
        in icons/splash/, at that model's native scale. iOS only uses the image whose media query

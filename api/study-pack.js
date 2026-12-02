@@ -10,13 +10,11 @@ import { createClient } from '@supabase/supabase-js';
 import { enforceRateLimit, clientIp } from './_lib/rate-limit.js';
 import { supabaseConfig } from './_lib/supabase.js';
 import { appOrigin } from './_lib/app-origin.js';
+import { SHARE_TOKEN_PATTERN } from './_lib/share-token.js';
 
 const MAX_PAYLOAD_BYTES = 2 * 1024 * 1024; // 2 MB
 const MAX_TITLE_CHARS = 300;
 const MAX_PAGES = 5000;
-// Tokens are minted below as 16 base64url characters. Anything else is not a token this service
-// issued, so it is refused before it becomes a database lookup.
-const SHARE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
 
 export default async function handler(req, res) {
   if (req.method !== 'POST' && req.method !== 'GET') {
@@ -103,7 +101,11 @@ async function handleCreate(req, res) {
 
   // Never build a share link from the request's Origin/Host: a forged header would produce a link
   // that sends the token to someone else's domain.
-  const shareUrl = `${appOrigin(req)}/?pack=${shareToken}`;
+  //
+  // The link points at the server-rendered pack page, not the app shell: "?pack=" serves the shell,
+  // whose <head> is the generic app card, so every share previewed as "Marginalia — Reading Made
+  // Easy". /p/<token> is rendered by api/pack.js with the pack's own title, notes and terms.
+  const shareUrl = `${appOrigin(req)}/p/${shareToken}`;
 
   return res.status(200).json({
     ok: true,
