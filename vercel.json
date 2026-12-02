@@ -4,6 +4,19 @@
       "maxDuration": 60
     }
   },
+  "redirects": [
+    {
+      "source": "/(.*)",
+      "has": [
+        {
+          "type": "host",
+          "value": "marginalia-ebi12.vercel.app"
+        }
+      ],
+      "destination": "https://marginalia-rme.vercel.app/$1",
+      "permanent": true
+    }
+  ],
   "rewrites": [
     {
       "source": "/p/:token/og.png",
