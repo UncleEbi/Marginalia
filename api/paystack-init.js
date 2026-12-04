@@ -150,6 +150,7 @@ export default async function handler(req, res) {
           Authorization: `Bearer ${secretKey}`,
           'Content-Type': 'application/json'
         },
+        signal: AbortSignal.timeout(20_000),
         body: JSON.stringify({
           email: user.email,
           amount: packAmount,
@@ -178,6 +179,9 @@ export default async function handler(req, res) {
         ai_ops: pack.ai_ops
       });
     } catch (err) {
+      if (err?.name === 'AbortError' || err?.name === 'TimeoutError') {
+        return res.status(504).json({ error: 'The payment provider took too long to respond. Please try again.' });
+      }
       return res.status(500).json({ error: err.message || 'Unable to start checkout.' });
     }
   }

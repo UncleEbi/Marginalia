@@ -148,6 +148,7 @@ export default async function handler(req, res) {
         'Authorization': `Bearer ${apiKey}`,
         'Content-Type': 'application/json'
       },
+      signal: AbortSignal.timeout(45_000),
       body: JSON.stringify({
         model: 'gpt-4o-mini',
         messages: [
@@ -180,6 +181,10 @@ export default async function handler(req, res) {
 
     return res.status(200).json({ text });
   } catch (err) {
+    if (err?.name === 'AbortError' || err?.name === 'TimeoutError') {
+      console.error('OCR timeout:', err?.message);
+      return res.status(504).json({ error: 'The page transcription took too long. Please try again.' });
+    }
     return res.status(500).json({ error: err.message });
   }
 }

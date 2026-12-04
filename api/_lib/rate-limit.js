@@ -62,6 +62,12 @@ export const TIERS = {
   study_pack: {
     ip: { limit: 15, windowSeconds: 60 }
   },
+  // Referral codes: a person shares a link a few times and redeems one code once. An account trying
+  // dozens of codes in an hour is guessing codes, not inviting friends.
+  referral: {
+    user: { limit: 10, windowSeconds: 60 * 60 },
+    ip: { limit: 30, windowSeconds: 60 * 60 }
+  },
   // Page scans and diagram explanations. Reading a scanned chapter page by page is legitimate, so
   // this is a flood ceiling (not a per-sentence limit) that still stops a script from turning one
   // account into a free vision pipeline.

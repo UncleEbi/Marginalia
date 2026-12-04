@@ -14,7 +14,7 @@
   </script>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="turnstile-site-key" content="">
+  <meta name="turnstile-site-key" content="0x4AAAAAAGc4yDQRWCgALFiI">
   <!-- Browser Tab Title -->
   <title>Marginalia — Reading Made Easy</title>
 
@@ -284,10 +284,32 @@
         <span>My Account</span>
       </div>
 
+      <!-- Both of these stay hidden until they can do something: install once a document has been
+           opened, the share target once the app is installed on Android. app.js decides. -->
+      <div class="drawer-nav-item" id="navReferral">
+        <span class="drawer-nav-icon"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-share"/></svg></span>
+        <span>Invite a Friend</span>
+      </div>
+
       <div class="drawer-nav-item" id="navInstallPwa" style="display:none;">
         <span class="drawer-nav-icon"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-install"/></svg></span>
         <span>Install App</span>
       </div>
+
+      <div class="drawer-nav-item" id="navShareInto" style="display:none;">
+        <span class="drawer-nav-icon"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-share"/></svg></span>
+        <span>Share a PDF into Marginalia</span>
+      </div>
+
+      <a class="drawer-nav-item" href="privacy.html">
+        <span class="drawer-nav-icon"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-info"/></svg></span>
+        <span>Privacy Policy</span>
+      </a>
+
+      <a class="drawer-nav-item" href="terms.html">
+        <span class="drawer-nav-icon"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-page"/></svg></span>
+        <span>Terms of Use</span>
+      </a>
     </div>
 
     <div class="drawer-footer">
@@ -545,6 +567,13 @@
         Open a document file from your device or paste a web article link to read with synchronized audio.
       </p>
 
+      <!-- Shown only where the Android share target exists (installed app). Searching for a way to
+           get a file in is exactly when "you can share one straight in" is worth saying. -->
+      <p id="shareIntoHint" style="display:none; font-size:0.8rem; line-height:1.5; color:var(--text-main); margin:-0.4rem 0 1rem; padding:0.6rem 0.7rem; border-radius:10px; background:var(--accent-soft);">
+        On Android you can also long-press a PDF in WhatsApp and choose
+        <strong>Share &rarr; Marginalia</strong>.
+      </p>
+
       <div style="margin-bottom:1.25rem;">
         <label style="display:block; font-size:0.85rem; font-weight:600; margin-bottom:0.4rem; color:var(--text-main);">From File</label>
         <button id="importChooseFileBtn" type="button" style="width:100%; padding:0.6rem; border-radius:6px; background:var(--accent); color:var(--btn-text); border:none; cursor:pointer; font-weight:600; font-size:0.9rem;">
@@ -567,6 +596,38 @@
     </div>
   </div>
 
+  <!-- INVITE A FRIEND MODAL -->
+  <div id="referralModal" class="modal-overlay">
+    <div class="modal-card" style="max-width:440px;">
+      <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-share"/></svg> Invite a Friend</div>
+      <p style="font-size:0.82rem; color:var(--text-muted); line-height:1.55;">
+        Send your link. When a friend signs up and enters it, you both get
+        <strong>5,000 hosted characters</strong> — the neural voices, on top of your monthly
+        allowance, and they never expire. Up to 5 friends per account.
+      </p>
+
+      <label for="referralLinkInput" style="display:block; font-size:0.85rem; font-weight:600; margin:0.9rem 0 0.4rem; color:var(--text-main);">Your invite link</label>
+      <div style="display:flex; gap:0.5rem;">
+        <input id="referralLinkInput" readonly value="" placeholder="Sign in to get your link" style="flex:1; min-width:0; padding:0.5rem 0.75rem; border-radius:6px; border:1px solid var(--border); background:var(--bg-main); color:var(--text-main); font-size:0.85rem;" />
+        <button id="btnCopyReferralLink" type="button" style="padding:0.5rem 0.9rem; border-radius:6px; background:var(--accent); color:var(--btn-text, #fff); border:none; cursor:pointer; font-weight:600; font-size:0.85rem; white-space:nowrap;">Copy</button>
+      </div>
+      <div id="referralStatus" style="font-size:0.78rem; color:var(--text-muted); margin-top:0.45rem;">—</div>
+
+      <hr style="border:0; height:1px; background:var(--border); margin:1rem 0;" />
+
+      <label for="referralCodeInput" style="display:block; font-size:0.85rem; font-weight:600; margin-bottom:0.4rem; color:var(--text-main);">Have an invite code?</label>
+      <div style="display:flex; gap:0.5rem;">
+        <input id="referralCodeInput" maxlength="12" autocapitalize="characters" placeholder="ABCD2345" style="flex:1; min-width:0; padding:0.5rem 0.75rem; border-radius:6px; border:1px solid var(--border); background:var(--bg-main); color:var(--text-main); font-size:0.85rem; letter-spacing:0.08em; text-transform:uppercase;" />
+        <button id="btnRedeemReferral" type="button" style="padding:0.5rem 0.9rem; border-radius:6px; background:var(--accent); color:var(--btn-text, #fff); border:none; cursor:pointer; font-weight:600; font-size:0.85rem; white-space:nowrap;">Redeem</button>
+      </div>
+      <div id="referralRedeemStatus" style="display:none; font-size:0.78rem; color:var(--text-muted); margin-top:0.45rem; line-height:1.4;"></div>
+
+      <div class="modal-footer-row" style="display:flex; justify-content:flex-end; margin-top:1rem;">
+        <button id="closeReferralBtn" data-close="referralModal" type="button" style="padding:0.4rem 0.8rem; border-radius:6px; background:var(--bg-main); color:var(--text-main); border:1px solid var(--border); cursor:pointer;">Close</button>
+      </div>
+    </div>
+  </div>
+
   <!-- MY SHELF MODAL -->
   <div id="shelfModal" class="modal-overlay">
     <div class="modal-card">
@@ -574,6 +635,7 @@
       <p style="font-size:0.82rem; color:var(--text-muted);">
         Saved on this device. Export a backup before clearing browser data or switching phones.
       </p>
+      <p id="shelfSyncNote" style="font-size:0.75rem; color:var(--text-muted); margin-top:-0.4rem;"></p>
       <div id="shelfModalList" class="modal-scrollable-list"></div>
       <div id="shelfStorageNote" style="font-size:0.72rem; color:var(--text-muted);"></div>
       <div class="modal-footer-row" style="display:flex; justify-content:flex-end;">
@@ -588,8 +650,8 @@
   <!-- BOOKMARKS MODAL -->
   <div id="bookmarksModal" class="modal-overlay">
     <div class="modal-card">
-      <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-bookmark"/></svg> Saved Bookmarks</div>
-      <p style="font-size:0.8rem; color:var(--text-muted);">
+      <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-bookmark"/></svg> Saved Bookmarks <span id="bookmarksScopeBadge" style="margin-left:0.5rem; font-size:0.62rem; font-weight:600; letter-spacing:0.04em; text-transform:uppercase; color:var(--text-muted); border:1px solid var(--border); border-radius:999px; padding:0.1rem 0.45rem;">Device only</span></div>
+      <p id="bookmarksScopeNote" style="font-size:0.8rem; color:var(--text-muted);">
         Bookmarks sync with your account, including the quoted sentence. Your books stay on this device.
       </p>
       <div id="bookmarksModalList" class="modal-scrollable-list"></div>
@@ -1005,6 +1067,11 @@
         <button id="authSignUpBtn" style="padding:0.45rem 0.85rem; border-radius:6px; background:var(--bg-main); color:var(--text-main); border:1px solid var(--border); font-size:0.85rem; font-weight:500; cursor:pointer;">Sign Up</button>
         <button id="authSignInBtn" style="background:var(--accent); color:#fff; border:none; font-weight:600; padding:0.45rem 1rem; border-radius:6px; font-size:0.85rem; cursor:pointer;">Sign In</button>
       </div>
+
+      <p class="auth-legal-note">
+        By continuing you agree to the <a href="terms.html">Terms of Use</a> and the
+        <a href="privacy.html">Privacy Policy</a>.
+      </p>
     </div>
   </div>
 
@@ -1191,6 +1258,10 @@
       <button id="drillKnownBtn" type="button" style="flex:1; min-width:120px; padding:0.6rem 1rem; border-radius:8px; background:rgba(16,185,129,0.25); border:1px solid #10b981; color:#6ee7b7; font-weight:600; cursor:pointer; font-size:0.9rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-check"/></svg> Known (Next)</button>
     </div>
   </aside>
+
+  <!-- Vercel Web Analytics: cookieless, aggregated page views. Served by the host itself, so there is
+       no third-party script and no cookie to ask about. -->
+  <script defer src="/_vercel/insights/script.js"></script>
 
   <!-- APPLICATION LOGIC -->
   <script src="app.js"></script>

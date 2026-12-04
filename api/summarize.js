@@ -269,6 +269,7 @@ export default async function handler(req, res) {
         'Authorization': `Bearer ${apiKey}`,
         'Content-Type': 'application/json'
       },
+      signal: AbortSignal.timeout(45_000),
       body: JSON.stringify({
         model,
         messages: [
@@ -298,6 +299,13 @@ export default async function handler(req, res) {
     });
 
   } catch (err) {
+    if (err?.name === 'AbortError' || err?.name === 'TimeoutError') {
+      if (reservedOp) {
+        try { await refundAiOp(db, userId, summariesMonthly, summariesTopup); } catch (e) {}
+      }
+      console.error('Summarize timeout:', err?.message);
+      return res.status(504).json({ error: 'The summary took too long to generate. Please try again.' });
+    }
     // A summary the user never received must not cost them a credit (awaited: a serverless function can be frozen after it responds)
     if (reservedOp && !(err instanceof HttpError && err.status === 402)) {
       try {

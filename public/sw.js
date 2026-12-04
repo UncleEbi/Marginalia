@@ -41,6 +41,14 @@ self.addEventListener('activate', (e) => {
   );
 });
 
+// Let the page ask a waiting worker to take over, so an update can be activated on demand
+// instead of leaving mixed old/new bundles running side by side.
+self.addEventListener('message', (event) => {
+  if (event && event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
+});
+
 // Share target handoff store in IndexedDB
 function saveShareHandoff(data) {
   return new Promise((resolve) => {

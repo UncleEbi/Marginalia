@@ -1139,6 +1139,24 @@ button.dock-time:hover { color: var(--accent); }
   flex-direction: column;
 }
 
+/* Privacy and Terms are links, not actions, but they sit in the same column as the drawer rows. */
+a.drawer-nav-item {
+  color: inherit;
+  text-decoration: none;
+}
+
+.auth-legal-note {
+  font-size: 0.72rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+  margin: 0.75rem 0 0;
+}
+
+.auth-legal-note a {
+  color: var(--accent);
+  text-underline-offset: 2px;
+}
+
 .drawer-nav-item {
   display: flex;
   align-items: center;
@@ -1621,6 +1639,9 @@ button:not(:disabled):not(.player-btn-main):active {
   letter-spacing: 0.09em;
   text-transform: uppercase;
   color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .continue-card-title {
   font-size: 0.88rem;
@@ -1629,12 +1650,12 @@ button:not(:disabled):not(.player-btn-main):active {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* Wraps rather than truncating: on a 320px phone the shelf card is ~150px wide and the progress
+   line is the useful part of the card. */
 .continue-card-sub {
   font-size: 0.72rem;
+  line-height: 1.35;
   color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .continue-card .shelf-progress-track { margin-top: 0.25rem; }
 .continue-card-arrow {
@@ -1647,16 +1668,23 @@ button:not(:disabled):not(.player-btn-main):active {
 .continue-card-slot { padding: 0 0.55rem; }
 .continue-card-slot:empty { display: none; }
 
-/* The shelf's resume card and its delete control sit side by side; the card is itself a <button>,
-   so the delete control cannot live inside it. */
+/* The resume card is full width like the rows below it, and its delete control sits inside the
+   card's right edge. It is a sibling, not a child: the card is itself a <button>. */
 .shelf-resume-row {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
+  position: relative;
   margin-bottom: 0.6rem;
 }
-.shelf-resume-row .continue-card { margin: 0; }
-.shelf-resume-row .shelf-delete-btn { align-self: center; }
+.shelf-resume-row .continue-card {
+  margin: 0;
+  padding-right: 3.1rem;
+}
+.shelf-resume-row .continue-card-arrow { display: none; }
+.shelf-resume-row .shelf-delete-btn {
+  position: absolute;
+  top: 50%;
+  right: 0.45rem;
+  transform: translateY(-50%);
+}
 
 .drill-progress-track {
   display: block;

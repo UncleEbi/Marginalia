@@ -35,7 +35,7 @@ function getRawBody(req) {
 // forged request cannot make an invented reference verify.
 async function verifyTransaction(secret, reference) {
   const url = `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`;
-  const response = await fetch(url, { headers: { Authorization: `Bearer ${secret}` } });
+  const response = await fetch(url, { headers: { Authorization: `Bearer ${secret}` }, signal: AbortSignal.timeout(15_000) });
   const body = await response.json().catch(() => null);
   if (response.status === 404 || response.status === 400) return null; // no such transaction
   if (!response.ok || !body || !body.status || !body.data) {
