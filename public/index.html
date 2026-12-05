@@ -229,6 +229,11 @@
         <span>My Shelf</span>
       </div>
 
+      <div class="drawer-nav-item" id="navLibrarySearch">
+        <span class="drawer-nav-icon"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-search"/></svg></span>
+        <span>Search Library &amp; Commands</span>
+      </div>
+
       <div class="drawer-nav-item" id="navChapters">
         <span class="drawer-nav-icon"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-chapters"/></svg></span>
         <span>Chapters &amp; Pages</span>
@@ -762,12 +767,17 @@
     </div>
   </div>
 
-  <!-- IN-BOOK SEARCH MODAL -->
+  <!-- SEARCH & COMMAND PALETTE -->
   <div id="searchModal" class="modal-overlay">
-    <div class="modal-card">
+    <div class="modal-card search-palette-card">
       <div class="modal-header-bar">
-        <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-search"/></svg> Search in Document</div>
+        <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-search"/></svg> Search &amp; Commands</div>
         <button class="bookmark-ribbon-btn" data-close="searchModal" style="font-size:1.1rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-close"/></svg></button>
+      </div>
+
+      <div class="search-mode-tabs" role="tablist" aria-label="Search scope">
+        <button type="button" class="search-mode-tab active" id="searchDocTab" role="tab" aria-selected="true">This document</button>
+        <button type="button" class="search-mode-tab" id="searchLibraryTab" role="tab" aria-selected="false">Whole library</button>
       </div>
 
       <input type="search" id="searchInput" class="auth-input-field" placeholder="Search this document..." autocomplete="off" autocapitalize="off" spellcheck="false" style="margin-bottom:0.6rem;" />
@@ -776,7 +786,8 @@
 
       <div id="searchResultsList" class="modal-scrollable-list"></div>
 
-      <div class="modal-footer-row" style="display:flex; justify-content:flex-end;">
+      <div class="modal-footer-row" style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem;">
+        <span class="search-palette-hint">⌘K library · / document</span>
         <button data-close="searchModal" style="padding:0.4rem 0.85rem; border-radius:6px; background:var(--bg-main); color:var(--text-main); border:1px solid var(--border);">Close</button>
       </div>
     </div>
@@ -928,6 +939,18 @@
           </div>
         </div>
 
+        <div id="actionCapsSection" style="border-top:1px dashed var(--border); padding-top:0.75rem; padding-bottom:0.5rem;">
+          <div style="font-weight:600; font-size:0.85rem; margin-bottom:0.25rem;">Daily Action Caps</div>
+          <p style="font-size:0.74rem; color:var(--text-muted); margin-bottom:0.6rem;">
+            Stop AI or cloud-audio spending before it surprises you. A cap of 0 means no cap. Limits reset at local midnight.
+          </p>
+          <label style="font-size:0.76rem; color:var(--text-muted); display:block;">AI actions per day</label>
+          <input type="number" id="aiActionCapInput" min="0" max="1000" step="1" placeholder="0 (no cap)" style="width:100%; margin:0.25rem 0 0.6rem; font-size:16px; padding:0.5rem; border-radius:6px; background:var(--bg-main); color:var(--text-main); border:1px solid var(--border);" />
+          <label style="font-size:0.76rem; color:var(--text-muted); display:block;">Cloud audio characters per day</label>
+          <input type="number" id="audioCharCapInput" min="0" max="5000000" step="1000" placeholder="0 (no cap)" style="width:100%; margin-top:0.25rem; font-size:16px; padding:0.5rem; border-radius:6px; background:var(--bg-main); color:var(--text-main); border:1px solid var(--border);" />
+          <div id="actionCapUsage" class="action-cap-usage">Today: 0 AI actions · 0 audio characters</div>
+        </div>
+
         <div style="border-top:1px dashed var(--border); padding-top:0.75rem; padding-bottom:0.5rem;">
           <div style="font-weight:600; font-size:0.85rem; margin-bottom:0.25rem;">Custom API Keys (Zero Cost)</div>
           <p style="font-size:0.74rem; color:var(--text-muted); margin-bottom:0.6rem;">
@@ -976,6 +999,11 @@
         Trial Balance: Checking...
       </div>
 
+      <div id="summaryPreflight" class="action-preflight" aria-live="polite">
+        <div id="summaryPreflightEstimate">Estimating summary cost…</div>
+        <div id="summaryPreflightCap" class="action-preflight-sub"></div>
+      </div>
+
       <button id="sumChapterBtn" style="width:100%; text-align:left; padding:0.75rem; border-radius:8px; border:1px solid var(--border); background:var(--bg-main); color:var(--text-main); cursor:pointer;">
         <strong>Summarize Current Section</strong><br/>
         <span style="font-size:0.75rem; color:var(--text-muted);">Condenses active chapter or visible pages.</span>
@@ -1001,6 +1029,7 @@
     <div class="modal-card" style="max-width:380px; text-align:center;">
       <div class="modal-title" id="audioExportTitle"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-download"/></svg> Exporting Audio</div>
       <p id="audioExportStatusText" style="font-size:0.85rem; color:var(--text-muted); margin:0.8rem 0;">Preparing audio chunks...</p>
+      <div id="audioExportPreflight" class="action-preflight-sub" aria-live="polite"></div>
       <div style="width:100%; background:var(--border); height:8px; border-radius:4px; overflow:hidden; margin-bottom:1rem;">
         <div id="audioExportProgressBar" style="width:0%; height:100%; background:var(--accent); transition:width 0.2s ease;"></div>
       </div>

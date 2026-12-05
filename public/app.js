@@ -178,7 +178,7 @@ controlsToggleBar.addEventListener('click', () => openOptionsModal());
 
 // --- INDEXEDDB STORAGE ---
 const DB_NAME = "MarginaliaBookDB";
-const DB_VERSION = 5;
+const DB_VERSION = 6;
 let dbInstance = null;
 
 // Which account owns the notes, bookmarks and words stored in this browser. Empty means "signed
@@ -240,6 +240,11 @@ function upgradeBookshelfSchema(db, tx, oldVersion) {
     }
   }
   if (!hasStore('pdf_binaries')) db.createObjectStore("pdf_binaries", { keyPath: "title" });
+  // The offline library index and saved summaries are derived data, but they live in the same
+  // versioned database so a search works with no network and a summary survives a reload. Both
+  // are created idempotently like every other store: an interrupted upgrade may already have them.
+  if (!hasStore('search_index')) db.createObjectStore('search_index', { keyPath: 'key' });
+  if (!hasStore('summaries')) db.createObjectStore('summaries', { keyPath: 'key' });
 
   // v3 and older kept the raw PDF inside the book record, so opening My Shelf cloned every
   // multi-megabyte file. Move the binaries out once, and only while an old shelf can still hold one:
@@ -581,7 +586,7 @@ async function saveBookToShelf(title, pages, chapters = [], options = {}) {
         }
       };
       req.onerror = () => resolve(false);
-      tx.oncomplete = () => resolve(true);
+      tx.oncomplete = () => { invalidateLibrarySearchIndex().catch(() => { }); resolve(true); };
       tx.onerror = () => resolve(false);
       tx.onabort = () => resolve(false);
     });
@@ -731,7 +736,7 @@ async function deleteBookFromShelf(bookId, title = null) {
   if (title) deletePdfBinaryFromDB(title);
   return withIdbStore('books', 'readwrite', (store, tx, resolve) => {
     store.delete(bookId);
-    tx.oncomplete = () => resolve(true);
+    tx.oncomplete = () => { invalidateLibrarySearchIndex().catch(() => { }); resolve(true); };
     tx.onerror = () => resolve(false);
     tx.onabort = () => resolve(false);
   }, false);
@@ -750,7 +755,7 @@ async function deleteBookFromShelfByTitle(title) {
         if (book && book.title === title) store.delete(book.id);
       }
     };
-    tx.oncomplete = () => resolve(true);
+    tx.oncomplete = () => { invalidateLibrarySearchIndex().catch(() => { }); resolve(true); };
     tx.onerror = () => resolve(false);
     tx.onabort = () => resolve(false);
   }, false);
@@ -1965,7 +1970,7 @@ async function saveBookmarkToDB(title, page, sentenceIdx, snippet) {
       createdAt: now,
       updatedAt: now
     });
-    tx.oncomplete = () => resolve(true);
+    tx.oncomplete = () => { invalidateLibrarySearchIndex().catch(() => { }); resolve(true); };
     tx.onerror = () => resolve(false);
   }, false);
 }
@@ -1982,7 +1987,7 @@ async function getBookmarksFromDB(options = {}) {
 async function deleteBookmarkFromDB(id) {
   return withIdbStore('bookmarks', 'readwrite', (store, tx, resolve) => {
     store.delete(id);
-    tx.oncomplete = () => resolve(true);
+    tx.oncomplete = () => { invalidateLibrarySearchIndex().catch(() => { }); resolve(true); };
     tx.onerror = () => resolve(false);
     tx.onabort = () => resolve(false);
   }, false);
@@ -2022,6 +2027,7 @@ async function saveAnnotationToDB({
         const req = store.put(item);
         req.onsuccess = () => {
           if (!fromCloud) syncAnnotationToCloud(item).catch(() => {});
+          invalidateLibrarySearchIndex().catch(() => { });
           resolve(item);
         };
         req.onerror = () => resolve(null);
@@ -2033,6 +2039,7 @@ async function saveAnnotationToDB({
       req.onsuccess = (e) => {
         const res = { id: e.target.result, ...item };
         if (!fromCloud) syncAnnotationToCloud(res).catch(() => {});
+        invalidateLibrarySearchIndex().catch(() => { });
         resolve(res);
       };
       req.onerror = () => resolve(null);
@@ -2070,7 +2077,7 @@ async function deleteAnnotationFromDB(id) {
       item.updatedAt = now;
       item.lastSyncedAt = 0;
       const req = store.put(item);
-      req.onsuccess = () => resolve(true);
+      req.onsuccess = () => { invalidateLibrarySearchIndex().catch(() => { }); resolve(true); };
       req.onerror = () => resolve(false);
     };
     get.onerror = () => resolve(false);
@@ -2082,7 +2089,7 @@ async function deleteAnnotationFromDB(id) {
 async function purgeAnnotationFromDB(id) {
   return withIdbStore('annotations', 'readwrite', (store, _tx, resolve) => {
     const req = store.delete(id);
-    req.onsuccess = () => resolve(true);
+    req.onsuccess = () => { invalidateLibrarySearchIndex().catch(() => { }); resolve(true); };
     req.onerror = () => resolve(false);
   }, false);
 }
@@ -3078,6 +3085,9 @@ const aboutModal = document.getElementById('aboutModal');
 const summaryModal = document.getElementById('summaryModal');
 const paywallModal = document.getElementById('paywallModal');
 const summaryTrialNotice = document.getElementById('summaryTrialNotice');
+const summaryPreflight = document.getElementById('summaryPreflight');
+const summaryPreflightEstimate = document.getElementById('summaryPreflightEstimate');
+const summaryPreflightCap = document.getElementById('summaryPreflightCap');
 const sumChapterBtn = document.getElementById('sumChapterBtn');
 const sumKeyTakeawaysBtn = document.getElementById('sumKeyTakeawaysBtn');
 
@@ -3119,6 +3129,8 @@ const karaokeCalibrationSlider = document.getElementById('karaokeCalibrationSlid
 const syncCalibrationDisplay = document.getElementById('syncCalibrationDisplay');
 const karaokeCalibrationContainer = document.getElementById('karaokeCalibrationContainer');
 const saveOptionsBtn = document.getElementById('saveOptionsBtn');
+const aiActionCapInput = document.getElementById('aiActionCapInput');
+const audioCharCapInput = document.getElementById('audioCharCapInput');
 
 // --- iOS AUDIO UNLOCK ---
 // iOS only allows <audio>.play() from inside a tap. The neural engines fetch audio over the
@@ -3875,8 +3887,15 @@ async function askCompanion(mode = 'simplify', customQuestion = '') {
     companionResponses.appendChild(aiBubble);
     companionResponses.scrollTop = companionResponses.scrollHeight;
 
+    const customOpenAi = localStorage.getItem('marginalia_byok_openai') || '';
+    const companionBudget = actionBudgetGate('ai', estimateAiAction(passage.length), { funded: !customOpenAi });
+    if (!companionBudget.ok) {
+      aiBubble.innerHTML = `<span style="color:#ef4444;">⚠️ ${escapeHtml(companionBudget.message)}</span>`;
+      if (companionBudget.reason === 'low-balance') openPaywall();
+      return;
+    }
+
     try {
-      const customOpenAi = localStorage.getItem('marginalia_byok_openai') || '';
       const token = await getFreshAuthToken();
 
       const headers = { 'Content-Type': 'application/json' };
@@ -3906,8 +3925,10 @@ async function askCompanion(mode = 'simplify', customQuestion = '') {
       const reply = data.summary || 'No response generated.';
       const paragraphs = reply.split('\n\n').filter(Boolean);
       aiBubble.innerHTML = paragraphs.map(p => `<p style="margin:0 0 0.5rem 0;">${escapeHtml(p)}</p>`).join('');
+      recordActionUsage('ai', 1);
 
       if (data.summaries_remaining !== null && data.summaries_remaining !== undefined) {
+        rememberQuota('ai', data.summaries_remaining);
         if (creditDisplay) creditDisplay.textContent = `${data.summaries_remaining} AI credits`;
       }
     } catch (err) {
@@ -5753,6 +5774,10 @@ function openOptionsModal() {
   karaokeCalibrationContainer.style.display = highlightMode === 'word' ? 'block' : 'none';
   customOpenAiKeyInput.value = localStorage.getItem('marginalia_byok_openai') || '';
   customElevenKeyInput.value = localStorage.getItem('marginalia_byok_eleven') || '';
+  const caps = readActionCaps();
+  if (aiActionCapInput) aiActionCapInput.value = caps.aiOpsPerDay || '';
+  if (audioCharCapInput) audioCharCapInput.value = caps.audioCharsPerDay || '';
+  renderActionCapUsage();
   karaokeCalibrationSlider.value = userManualCalibration;
   updateSyncCalibrationLabel(userManualCalibration);
   optionsModal.style.display = 'flex';
@@ -5875,6 +5900,13 @@ saveOptionsBtn.addEventListener('click', () => {
   const openAiKey = customOpenAiKeyInput.value.trim();
   const elevenKey = customElevenKeyInput.value.trim();
   const calib = karaokeCalibrationSlider.value;
+  const nextCaps = saveActionCaps({
+    aiOpsPerDay: aiActionCapInput ? aiActionCapInput.value : 0,
+    audioCharsPerDay: audioCharCapInput ? audioCharCapInput.value : 0
+  });
+  if (aiActionCapInput) aiActionCapInput.value = nextCaps.aiOpsPerDay || '';
+  if (audioCharCapInput) audioCharCapInput.value = nextCaps.audioCharsPerDay || '';
+  renderActionCapUsage();
 
   localStorage.setItem('marginalia_font_face', selectedFont);
   localStorage.setItem('marginalia_font_size', selectedSize);
@@ -6052,11 +6084,13 @@ async function openProfileModal() {
   // The denominator is the allowance this account actually bought; free accounts get 5,000
   const charAllowance = allowance ? allowance.neuralChars : 5000;
   const chars = profile?.neural_chars_remaining ?? charAllowance;
+  rememberQuota('audio', chars);
   profileNeuralCount.textContent = `${chars.toLocaleString()} / ${charAllowance.toLocaleString()} Chars`;
   const fillPct = Math.max(0, Math.min(100, (chars / charAllowance) * 100));
   profileNeuralProgress.style.width = `${fillPct}%`;
 
   const summaries = profile?.summary_credits_remaining ?? (allowance ? allowance.summaries : 3);
+  rememberQuota('ai', summaries);
   profileSummaryCount.textContent = `${summaries} Remaining`;
 
   // Paid allowances refill every period; say when, so a spent balance does not read as a dead end.
@@ -6230,6 +6264,7 @@ async function updateAuthBadge(explicitRemaining = null) {
       .maybeSingle();
 
     const remaining = profile ? profile.neural_chars_remaining : 5000;
+    rememberQuota('audio', remaining);
     setCreditBadge(initial, String(remaining.toLocaleString()));
   } else {
     if (hasByok) setCreditBadge('', 'BYOK Active');
@@ -6694,6 +6729,59 @@ function getActiveChapterText() {
   return flatten(bookPages[currentPage] || []);
 }
 
+function summarySourceText(mode) {
+  const flatten = (items) => items.map(it => typeof it === 'string' ? it : (it?.caption || '')).join(' ');
+  if (mode === 'chapter') return getActiveChapterText();
+  return flatten((bookPages || []).flat());
+}
+
+// Show a generated or saved summary in the reader while keeping the book underneath reachable.
+function presentSummaryText(text, label, sourceName) {
+  const sentences = splitIntoSentences(text);
+  if (!sentences.length) return false;
+  if (!originalBookPages) {
+    originalBookPages = bookPages;
+    originalDocName = currentDocName;
+    originalPage = currentPage;
+  }
+  bookPages = [];
+  for (let i = 0; i < sentences.length; i += 4) bookPages.push(sentences.slice(i, i + 4));
+  currentDocName = `${label || 'Summary'}:${sourceName || originalDocName}`;
+  docTitle.textContent = currentDocName;
+  summaryReturnSpan.style.display = 'inline-block';
+  currentPage = 0;
+  currentSentenceIdx = 0;
+  renderPage(0);
+  return true;
+}
+
+function refreshSummaryPreflight() {
+  if (!summaryPreflightEstimate || !summaryPreflightCap) return;
+  const chapterEstimate = estimateAiAction(summarySourceText('chapter').length);
+  const documentEstimate = estimateAiAction(summarySourceText('key_takeaways').length);
+  const remaining = readRememberedQuota('ai');
+  const caps = readActionCaps();
+  const usage = readActionUsage();
+  const byok = Boolean(localStorage.getItem('marginalia_byok_openai'));
+  const chapterGate = checkActionBudget({ kind: 'ai', estimate: chapterEstimate, caps, usage, remaining, funded: !byok });
+  const documentGate = checkActionBudget({ kind: 'ai', estimate: documentEstimate, caps, usage, remaining, funded: !byok });
+
+  summaryPreflightEstimate.textContent = `Section: 1 AI op · ${formatActionDuration(chapterEstimate.seconds)}  ·  Document: 1 AI op · ${formatActionDuration(documentEstimate.seconds)}`;
+  const balance = byok
+    ? 'Personal OpenAI key: no account credit is spent.'
+    : remaining === null
+      ? 'Credit balance will be checked when the request starts.'
+      : `${remaining.toLocaleString()} AI credit${remaining === 1 ? '' : 's'} available.`;
+  const capLine = caps.aiOpsPerDay > 0
+    ? ` Daily cap: ${usage.aiOps.toLocaleString()} of ${caps.aiOpsPerDay.toLocaleString()} AI actions used.`
+    : ' No daily AI cap. Set one in Options.';
+  const blocked = !chapterGate.ok || !documentGate.ok;
+  summaryPreflight.classList.toggle('blocked', blocked);
+  summaryPreflightCap.textContent = blocked
+    ? (chapterGate.ok ? documentGate.message : chapterGate.message)
+    : `${balance}${capLine}`;
+}
+
 summarizeBtn.addEventListener('click', async () => {
   if (originalBookPages) { showToast("Return to the book first (← Book) to summarize it again."); return; }
   const customOpenAi = localStorage.getItem('marginalia_byok_openai') || '';
@@ -6709,11 +6797,12 @@ summarizeBtn.addEventListener('click', async () => {
           const { data: profile } = await supabaseClient.from('profiles').select('summary_credits_remaining, tier, pro_tier, pro_expires_at').eq('id', session.user.id).maybeSingle();
           if (profile) {
             const allowance = planAllowance(profile);
+            const remainingOps = profile.summary_credits_remaining ?? (allowance ? 0 : 3);
+            rememberQuota('ai', remainingOps);
             if (allowance) {
-              notice = `Plan: ${planTierName(profile.pro_tier, allowance.name)} (${profile.summary_credits_remaining ?? 0} AI summaries left)`;
+              notice = `Plan: ${planTierName(profile.pro_tier, allowance.name)} (${remainingOps} AI summaries left)`;
             } else {
-              const trials = profile.summary_credits_remaining ?? 3;
-              notice = trials > 0 ? `Free trial: ${trials} AI summaries left` : "AI trial used up: offline summary active";
+              notice = remainingOps > 0 ? `Free trial: ${remainingOps} AI summaries left` : "AI trial used up: offline summary active";
             }
           }
         }
@@ -6721,6 +6810,7 @@ summarizeBtn.addEventListener('click', async () => {
     }
   }
   summaryTrialNotice.textContent = notice;
+  refreshSummaryPreflight();
   summaryModal.style.display = 'flex';
 });
 
@@ -6730,20 +6820,31 @@ async function triggerSummarize(mode) {
   stopAudio();
 
   const customOpenAi = localStorage.getItem('marginalia_byok_openai') || '';
-  const flatten = (items) => items.map(it => typeof it === 'string' ? it : (it?.caption || '')).join(' ');
-  const text = mode === 'chapter' ? getActiveChapterText() : flatten(bookPages.flat());
+  const text = summarySourceText(mode);
   if (!text.trim()) { alert("No text to summarize."); return; }
 
+  const summaryEstimate = estimateAiAction(text.length);
+  const budget = actionBudgetGate('ai', summaryEstimate, { funded: !customOpenAi });
+  if (!budget.ok) {
+    showToast(budget.message);
+    refreshSummaryPreflight();
+    if (budget.reason === 'low-balance') openPaywall();
+    return;
+  }
+
+  const summaryBookTitle = currentDocName;
   contentPane.innerHTML = `<div style="text-align:center; padding:3rem; color:var(--text-muted); font-style:italic;">Generating summary...</div>`;
 
   let summary = '';
   let label = 'Summary';
+  let aiOpConsumed = false;
 
   try {
     if (customOpenAi) {
       try {
         summary = await summarizeWithOpenAI(text, mode, customOpenAi);
         label = 'AI Summary';
+        aiOpConsumed = true;
       } catch (e) {
         console.warn('OpenAI summary fallback:', e);
         showToast(`OpenAI key error (${e.message}). Using offline summary.`);
@@ -6778,10 +6879,12 @@ async function triggerSummarize(mode) {
           } else if (res.ok && data && data.summary) {
             summary = data.summary;
             label = 'AI Summary';
+            aiOpConsumed = true;
             // the server tells us exactly how many are left after this one
             if (data.unlimited) {
               profileSummaryCount.textContent = 'Unlimited';
             } else if (typeof data.summaries_remaining === 'number') {
+              rememberQuota('ai', data.summaries_remaining);
               profileSummaryCount.textContent = `${data.summaries_remaining} Remaining`;
               showToast(data.summaries_remaining === 0
                 ? "That was your last AI summary."
@@ -6802,25 +6905,12 @@ async function triggerSummarize(mode) {
       label = 'Offline Summary';
     }
     if (!summary.trim()) throw new Error("Couldn't find enough text to summarize.");
-
+    if (aiOpConsumed) recordActionUsage('ai', 1);
     if (runToken !== summaryLoadToken) return; // stale: do not overwrite the newer view
-    if (!originalBookPages) {
-      originalBookPages = bookPages;
-      originalDocName = currentDocName;
-      originalPage = currentPage;
-    }
-
-    const sents = splitIntoSentences(summary);
-    bookPages = [];
-    for (let i = 0; i < sents.length; i += 4) bookPages.push(sents.slice(i, i + 4));
-
-    currentDocName = `${label}:${originalDocName}`;
-    docTitle.textContent = currentDocName;
-    summaryReturnSpan.style.display = 'inline-block';
-
-    currentPage = 0;
-    currentSentenceIdx = 0;
-    renderPage(0);
+    // Keep the summary beside the book so library search can find it offline and the reader can
+    // reopen it from the palette after a reload.
+    await saveSummaryToDB({ bookTitle: summaryBookTitle, mode, label, text: summary });
+    presentSummaryText(summary, label);
 
     isPlaying = true;
     playCurrentSentence();
@@ -8619,6 +8709,18 @@ async function getNeuralAudioSrc(text) {
     const customEleven = localStorage.getItem('marginalia_byok_eleven') || '';
     const token = await getFreshAuthToken();
 
+    // A cloud voice spends the reader's account characters unless they brought a key. Check before
+    // the request so a nearly-empty balance is named clearly instead of surfacing as a 402 mid-book.
+    const audioBudget = actionBudgetGate('audio', estimateAudioAction(spokenText), {
+      funded: !customOpenAi && !customEleven
+    });
+    if (!audioBudget.ok) {
+      const budgetError = new Error(audioBudget.message);
+      budgetError.status = 402;
+      budgetError.code = 'ACTION_CAP_REACHED';
+      throw budgetError;
+    }
+
     // Ask for the raw mp3: about a third smaller than base64 JSON and no decoding step
     const headers = { 'Content-Type': 'application/json', 'Accept': 'audio/mpeg' };
     if (token) headers['Authorization'] = `Bearer ${token}`;
@@ -8678,8 +8780,11 @@ async function getNeuralAudioSrc(text) {
     }
 
     if (remaining !== null && remaining !== undefined && remaining !== '') {
-      updateAuthBadge(Number.isNaN(Number(remaining)) ? remaining : Number(remaining));
+      const remainingNumber = Number(remaining);
+      if (Number.isFinite(remainingNumber)) rememberQuota('audio', remainingNumber);
+      updateAuthBadge(Number.isNaN(remainingNumber) ? remaining : remainingNumber);
     }
+    recordActionUsage('audio', spokenText.length);
     cacheAudio(key, src);
     return src;
   })();
@@ -8716,6 +8821,27 @@ async function canExportAudio() {
   return false;
 }
 
+// Export uses the same persistent and in-memory clips as playback, so it must quote only what it
+// would actually synthesize. The returned blob is reused by the export loop instead of looked up
+// twice. A failed read is a cache miss, not an export failure.
+async function getCachedAudioBlobForExport(text, cacheKey) {
+  const stored = await getAudioFromIdbCache(cacheKey);
+  if (stored && stored.size > 0) return stored;
+  const memoryKey = neuralCacheKey(text, 1);
+  // A streamed Studio sentence holds only its first clause in memory. Reusing that would cut the
+  // exported sentence short, so let the export path ask for and complete the full clip instead.
+  if (typeof wasmClauseStreams !== 'undefined' && wasmClauseStreams.has(memoryKey)) return null;
+  const hit = audioPreloadCache.get(memoryKey);
+  if (!hit || !hit.src) return null;
+  try {
+    const response = await fetch(hit.src);
+    const blob = await response.blob();
+    return blob.size > 0 ? blob : null;
+  } catch {
+    return null;
+  }
+}
+
 function getActiveChapterSentences() {
   if (!bookPages || bookPages.length === 0) return [];
   const currentCh = getCurrentChapter();
@@ -8743,11 +8869,49 @@ async function exportAudioForSentences(sentences, titlePrefix) {
     return;
   }
 
+  const engine = activeEngine;
+  const cacheEngine = engine === 'wasm' ? wasmCacheEngine() : engine;
+  const voiceId = (engine === 'wasm' && (!voicePicker.value || !['heart', 'michael', 'emma'].includes(voicePicker.value)))
+    ? 'heart'
+    : voicePicker.value;
+  const speed = 1; // exports are always normal pace
+  const hasByok = Boolean(localStorage.getItem('marginalia_byok_openai') || localStorage.getItem('marginalia_byok_eleven'));
+  const hostedCloud = engine !== 'wasm' && engine !== 'browser' && !hasByok;
+
+  // Quote and gate only the clips that are not already cached. Counting a cached sentence would
+  // refuse an export the reader can already play, even though replaying it costs no characters.
+  const preparedClips = [];
+  for (const sentence of sentences) {
+    const cacheKey = await computeAudioCacheKey(cacheEngine, voiceId, speed, sentence);
+    preparedClips.push({ sentence, blob: await getCachedAudioBlobForExport(sentence, cacheKey) });
+  }
+  const cachedIndexes = new Set();
+  preparedClips.forEach((clip, index) => { if (clip.blob) cachedIndexes.add(index); });
+  const exportEstimate = estimateAudioExportAction(sentences, cachedIndexes);
+  const exportDuration = estimateAudioAction(sentences.join(' '), speed);
+  const exportBudget = actionBudgetGate('audio', exportEstimate, { funded: hostedCloud });
+  if (!exportBudget.ok) {
+    showToast(exportBudget.message);
+    if (exportBudget.reason === 'low-balance') openPaywall();
+    return;
+  }
+
   const exportModal = document.getElementById('audioExportModal');
   const statusText = document.getElementById('audioExportStatusText');
   const progressBar = document.getElementById('audioExportProgressBar');
   const cancelBtn = document.getElementById('audioExportCancelBtn');
   const titleEl = document.getElementById('audioExportTitle');
+  const preflightEl = document.getElementById('audioExportPreflight');
+  if (preflightEl) {
+    const creditLine = !hostedCloud
+      ? (engine === 'wasm' || engine === 'browser'
+        ? ' · on-device voice, no account characters'
+        : ' · personal key, no account characters')
+      : exportEstimate.characters > 0
+        ? ` · ${exportEstimate.characters.toLocaleString()} neural characters for ${exportEstimate.uncachedSentences} new clip${exportEstimate.uncachedSentences === 1 ? '' : 's'}`
+        : ' · all clips cached, no account characters';
+    preflightEl.textContent = `Estimate: ${formatActionDuration(exportDuration.seconds)}${creditLine}`;
+  }
 
   if (exportModal) exportModal.style.display = 'flex';
   if (progressBar) progressBar.style.width = '0%';
@@ -8777,14 +8941,8 @@ async function exportAudioForSentences(sentences, titlePrefix) {
     modalObserver.observe(exportModal, { attributes: true, attributeFilter: ['style'] });
   }
 
-  const engine = activeEngine;
   // Studio downloads a .wav, the cloud voice an .mp3: say which one this export is actually making.
   if (titleEl) titleEl.innerHTML = `<svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-download"/></svg> Exporting Audio (${engine === 'wasm' ? '.wav' : '.mp3'})`;
-  const cacheEngine = engine === 'wasm' ? wasmCacheEngine() : engine;
-  const voiceId = (engine === 'wasm' && (!voicePicker.value || !['heart', 'michael', 'emma'].includes(voicePicker.value)))
-    ? 'heart'
-    : voicePicker.value;
-  const speed = 1; // exports are always normal pace
 
   // Studio appends each clip to one growing file image as it is synthesized; the cloud voice still
   // concatenates finished frames. Either way only the finished file is downloaded.
@@ -8795,12 +8953,12 @@ async function exportAudioForSentences(sentences, titlePrefix) {
   try {
     for (let i = 0; i < total; i++) {
       if (cancelled) break;
-      const s = sentences[i];
+      const clip = preparedClips[i];
+      const s = clip.sentence;
       if (statusText) statusText.textContent = `Processing sentence ${i + 1} of ${total}...`;
       if (progressBar) progressBar.style.width = `${Math.round(((i) / total) * 100)}%`;
 
-      const cacheKey = await computeAudioCacheKey(cacheEngine, voiceId, speed, s);
-      let blob = await getAudioFromIdbCache(cacheKey);
+      let blob = clip.blob;
 
       if (!blob) {
         const src = await getNeuralAudioSrc(s, { speed, signal: controller.signal }); // exports are always normal pace
@@ -9309,6 +9467,8 @@ async function speakServerless(text, opts = {}) {
     } else if (err && explainAiRefusal(err.status, err.code, err.retryAfter,
       () => showToast('AI reading is available again — press play to continue.'))) {
       // stopAudio() above already paused playback; the notice carries the countdown and next step.
+    } else if (err && err.code === 'ACTION_CAP_REACHED') {
+      showToast(err.message || 'This audio action is past your daily cap.');
     } else if (err && err.code === 'OPENAI_TTS_RETIRED' && activeEngine !== 'wasm') {
       if (standalone) {
         // A tap-to-hear selection stays on the voice the reader picked; only reading continues.
@@ -9852,16 +10012,558 @@ document.querySelectorAll('.sleep-option').forEach(btn => {
   });
 });
 
-// --- IN-BOOK SEARCH ---
+// --- ACTION PREFLIGHT & DAILY CAPS ---
+// A long summary or a chapter export can spend real money. The reader sees an estimate before the
+// action starts and can set a daily ceiling; the same gate runs on automatic cloud playback so a
+// nearly-empty balance is named instead of turning into a stream of provider failures.
+const ACTION_CAPS_KEY = 'marginalia_action_caps';
+const ACTION_QUOTA_KEY = 'marginalia_quota_cache';
+const ACTION_USAGE_PREFIX = 'marginalia_action_usage_';
+const ACTION_CAP_DEFAULTS = { aiOpsPerDay: 0, audioCharsPerDay: 0 };
+const MS_PER_WORD_ESTIMATE = 400;
+
+function normalizeActionCaps(value) {
+  const source = value && typeof value === 'object' ? value : {};
+  const clamp = (n, max) => {
+    const parsed = Number(n);
+    if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+    return Math.min(max, Math.floor(parsed));
+  };
+  return {
+    aiOpsPerDay: clamp(source.aiOpsPerDay, 1000),
+    audioCharsPerDay: clamp(source.audioCharsPerDay, 5000000)
+  };
+}
+
+function readActionCaps() {
+  try {
+    return normalizeActionCaps(JSON.parse(localStorage.getItem(ACTION_CAPS_KEY) || '{}'));
+  } catch {
+    return { ...ACTION_CAP_DEFAULTS };
+  }
+}
+
+function saveActionCaps(caps) {
+  const normalized = normalizeActionCaps(caps);
+  try { localStorage.setItem(ACTION_CAPS_KEY, JSON.stringify(normalized)); } catch { }
+  return normalized;
+}
+
+function actionUsageDayKey(now = Date.now()) {
+  const d = new Date(now);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function readActionUsage(now = Date.now()) {
+  const key = ACTION_USAGE_PREFIX + actionUsageDayKey(now);
+  try {
+    const parsed = JSON.parse(localStorage.getItem(key) || '{}');
+    return {
+      aiOps: Math.max(0, Number(parsed.aiOps) || 0),
+      audioChars: Math.max(0, Number(parsed.audioChars) || 0)
+    };
+  } catch {
+    return { aiOps: 0, audioChars: 0 };
+  }
+}
+
+function recordActionUsage(kind, amount, now = Date.now()) {
+  const add = Math.max(0, Math.floor(Number(amount) || 0));
+  if (!add) return readActionUsage(now);
+  const usage = readActionUsage(now);
+  if (kind === 'ai') usage.aiOps += add;
+  else if (kind === 'audio') usage.audioChars += add;
+  try {
+    localStorage.setItem(ACTION_USAGE_PREFIX + actionUsageDayKey(now), JSON.stringify(usage));
+  } catch { }
+  try { renderActionCapUsage(); } catch { }
+  return usage;
+}
+
+function readRememberedQuota(kind) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(ACTION_QUOTA_KEY) || '{}');
+    return raw && typeof raw[kind] === 'number' ? raw[kind] : null;
+  } catch {
+    return null;
+  }
+}
+
+function rememberQuota(kind, value) {
+  if (value === null || value === undefined || value === '') return;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return;
+  try {
+    let cache = {};
+    try { cache = JSON.parse(localStorage.getItem(ACTION_QUOTA_KEY) || '{}') || {}; } catch { cache = {}; }
+    cache[kind] = Math.max(0, Math.floor(n));
+    localStorage.setItem(ACTION_QUOTA_KEY, JSON.stringify(cache));
+  } catch { }
+}
+
+function estimateAiAction(chars = 0) {
+  const length = Math.max(0, Number(chars) || 0);
+  return {
+    kind: 'ai',
+    ops: 1,
+    characters: length,
+    seconds: Math.max(3, Math.min(90, Math.ceil(length / 900)))
+  };
+}
+
+function estimateAudioAction(text = '', speed = 1) {
+  const value = String(text || '');
+  const words = (value.trim().match(/\S+/g) || []).length;
+  const rate = Number(speed) > 0 ? Number(speed) : 1;
+  return {
+    kind: 'audio',
+    characters: value.length,
+    words,
+    seconds: Math.ceil((words * MS_PER_WORD_ESTIMATE) / 1000 / rate)
+  };
+}
+
+function estimateAudioExportAction(sentences, cachedIndexes) {
+  const list = Array.isArray(sentences) ? sentences : [];
+  const cached = cachedIndexes instanceof Set ? cachedIndexes : new Set(Array.isArray(cachedIndexes) ? cachedIndexes : []);
+  const billable = list.filter((_sentence, index) => !cached.has(index));
+  return {
+    ...estimateAudioAction(billable.join(' '), 1),
+    uncachedSentences: billable.length,
+    cachedSentences: list.length - billable.length
+  };
+}
+
+function formatActionDuration(seconds) {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  if (total < 60) return `${Math.max(1, total)}s`;
+  const minutes = Math.round(total / 60);
+  if (minutes < 60) return `~${minutes} min`;
+  return `~${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+function checkActionBudget(input) {
+  const { kind, estimate, caps, usage, remaining, funded = true } = input || {};
+  const normalizedCaps = normalizeActionCaps(caps);
+  const used = usage && typeof usage === 'object' ? usage : { aiOps: 0, audioChars: 0 };
+  const required = kind === 'audio'
+    ? Math.max(0, Math.floor(Number(estimate && estimate.characters) || 0))
+    : Math.max(0, Math.floor(Number(estimate && estimate.ops) || 0));
+  const already = kind === 'audio'
+    ? Math.max(0, Number(used.audioChars) || 0)
+    : Math.max(0, Number(used.aiOps) || 0);
+  const cap = kind === 'audio' ? normalizedCaps.audioCharsPerDay : normalizedCaps.aiOpsPerDay;
+
+  if (cap > 0 && already + required > cap) {
+    return {
+      ok: false,
+      reason: 'cap',
+      required,
+      already,
+      cap,
+      message: kind === 'audio'
+        ? `This would pass today's ${cap.toLocaleString()}-character audio cap. Raise it in Options or wait until tomorrow.`
+        : `This would pass today's ${cap.toLocaleString()}-action AI cap. Raise it in Options or wait until tomorrow.`
+    };
+  }
+
+  if (funded && remaining !== null && remaining !== undefined && Number.isFinite(Number(remaining)) && Number(remaining) < required) {
+    return {
+      ok: false,
+      reason: 'low-balance',
+      required,
+      already,
+      cap,
+      remaining: Math.max(0, Number(remaining) || 0),
+      message: kind === 'audio'
+        ? `Not enough neural voice characters left for this (${Math.max(0, Number(remaining) || 0).toLocaleString()} available). Add a refill, use a personal key, or switch to Studio on-device voice.`
+        : `Not enough AI credits left for this (${Math.max(0, Number(remaining) || 0).toLocaleString()} available). Add a refill, use a personal key, or upgrade.`
+    };
+  }
+
+  return { ok: true, required, already, cap, remaining: remaining === undefined ? null : remaining };
+}
+
+function actionBudgetGate(kind, estimate, options = {}) {
+  const funded = options.funded !== false;
+  const remaining = options.remaining !== undefined
+    ? options.remaining
+    : readRememberedQuota(kind === 'audio' ? 'audio' : 'ai');
+  return checkActionBudget({
+    kind,
+    estimate,
+    caps: readActionCaps(),
+    usage: readActionUsage(),
+    remaining,
+    funded
+  });
+}
+
+function renderActionCapUsage() {
+  const el = document.getElementById('actionCapUsage');
+  if (!el) return;
+  const usage = readActionUsage();
+  el.textContent = `Today: ${usage.aiOps.toLocaleString()} AI action${usage.aiOps === 1 ? '' : 's'} · ${usage.audioChars.toLocaleString()} audio characters`;
+}
+
+// --- OFFLINE LIBRARY SEARCH INDEX ---
+// Books, annotations, bookmarks and saved summaries are flattened into search_index. The index is
+// derived data: a signature over the source rows says when it is stale, so a search never returns a
+// deleted book or a note edited on another day without rebuilding first.
+const SEARCH_INDEX_META_KEY = '__library_meta__';
+const SEARCH_INDEX_SCHEMA = 1;
+const SEARCH_MAX_RESULTS = 100;
+const LIBRARY_SEARCH_MAX_RESULTS = 60;
+
+function librarySearchTextForItem(item) {
+  if (!item) return '';
+  if (typeof item === 'string') return item;
+  if (item.type === 'image') return item.caption || '';
+  return item.text || item.caption || '';
+}
+
+function libraryPageText(page) {
+  return (Array.isArray(page) ? page : [])
+    .map(librarySearchTextForItem)
+    .filter((text) => text && text.trim())
+    .join(' ');
+}
+
+function buildLibrarySearchEntries(sources) {
+  const { books = [], annotations = [], bookmarks = [], summaries = [] } = sources || {};
+  const entries = [];
+  for (const book of books) {
+    if (!book || typeof book.title !== 'string') continue;
+    const pages = Array.isArray(book.pages) ? book.pages : [];
+    const bookKey = book.id === undefined || book.id === null ? book.title : book.id;
+    pages.forEach((page, pageIdx) => {
+      const text = libraryPageText(page);
+      if (!text.trim()) return;
+      entries.push({
+        key: `book:${bookKey}:${pageIdx}`,
+        type: 'book',
+        bookId: book.id === undefined ? null : book.id,
+        bookTitle: book.title,
+        title: book.title,
+        page: pageIdx,
+        sentenceIdx: 0,
+        text,
+        searchText: text.toLowerCase(),
+        updatedAt: Number(book.updatedAt) || 0
+      });
+    });
+  }
+
+  for (const ann of annotations) {
+    if (!ann || typeof ann.bookTitle !== 'string') continue;
+    const text = [ann.quoteText, ann.noteText].filter(Boolean).join(' ');
+    if (!text.trim()) continue;
+    entries.push({
+      key: `annotation:${ann.id === undefined ? `${ann.bookTitle}:${ann.page}:${ann.sentenceIdx}` : ann.id}`,
+      type: 'annotation',
+      id: ann.id === undefined ? null : ann.id,
+      bookTitle: ann.bookTitle,
+      title: ann.noteText || ann.quoteText || ann.bookTitle,
+      page: Number(ann.page) || 0,
+      sentenceIdx: Number(ann.sentenceIdx) || 0,
+      text,
+      searchText: text.toLowerCase(),
+      updatedAt: Number(ann.updatedAt) || Number(ann.createdAt) || 0
+    });
+  }
+
+  for (const mark of bookmarks) {
+    if (!mark || typeof mark.bookTitle !== 'string') continue;
+    const text = String(mark.snippet || '');
+    if (!text.trim()) continue;
+    entries.push({
+      key: `bookmark:${mark.id === undefined ? `${mark.bookTitle}:${mark.page}:${mark.sentenceIdx}` : mark.id}`,
+      type: 'bookmark',
+      id: mark.id === undefined ? null : mark.id,
+      bookTitle: mark.bookTitle,
+      title: text,
+      page: Number(mark.page) || 0,
+      sentenceIdx: Number(mark.sentenceIdx) || 0,
+      text,
+      searchText: text.toLowerCase(),
+      updatedAt: Number(mark.updatedAt) || Number(mark.createdAt) || 0
+    });
+  }
+
+  for (const summary of summaries) {
+    if (!summary || typeof summary.bookTitle !== 'string' || typeof summary.text !== 'string') continue;
+    const text = summary.text;
+    if (!text.trim()) continue;
+    entries.push({
+      key: `summary:${summary.key}`,
+      type: 'summary',
+      summaryKey: summary.key,
+      bookTitle: summary.bookTitle,
+      title: summary.label || 'Saved summary',
+      page: 0,
+      sentenceIdx: 0,
+      text,
+      searchText: text.toLowerCase(),
+      updatedAt: Number(summary.updatedAt) || Number(summary.createdAt) || 0
+    });
+  }
+
+  entries.sort((a, b) => a.key.localeCompare(b.key));
+  return entries;
+}
+
+function librarySearchSignature(sources) {
+  const { books = [], annotations = [], bookmarks = [], summaries = [] } = sources || {};
+  const parts = [];
+  for (const book of books) {
+    if (!book || typeof book.title !== 'string') continue;
+    const pageCount = Array.isArray(book.pages) ? book.pages.length : 0;
+    parts.push(`b:${book.id === undefined ? book.title : book.id}:${Number(book.updatedAt) || 0}:${pageCount}:${book.title.length}`);
+  }
+  for (const ann of annotations) {
+    if (!ann) continue;
+    parts.push(`a:${ann.id === undefined ? `${ann.bookTitle}:${ann.page}:${ann.sentenceIdx}` : ann.id}:${Number(ann.updatedAt) || Number(ann.createdAt) || 0}:${String(ann.quoteText || '').length + String(ann.noteText || '').length}`);
+  }
+  for (const mark of bookmarks) {
+    if (!mark) continue;
+    parts.push(`m:${mark.id === undefined ? `${mark.bookTitle}:${mark.page}:${mark.sentenceIdx}` : mark.id}:${Number(mark.updatedAt) || Number(mark.createdAt) || 0}:${String(mark.snippet || '').length}`);
+  }
+  for (const summary of summaries) {
+    if (!summary) continue;
+    parts.push(`s:${summary.key}:${Number(summary.updatedAt) || Number(summary.createdAt) || 0}:${String(summary.text || '').length}`);
+  }
+  parts.sort();
+  let hash = 2166136261;
+  for (const part of parts) {
+    for (let i = 0; i < part.length; i++) {
+      hash ^= part.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    hash ^= 0x1f;
+    hash = Math.imul(hash, 16777619);
+  }
+  return `${parts.length}:${(hash >>> 0).toString(16)}`;
+}
+
+function libraryIndexIsStale(meta, signature) {
+  if (!meta || meta.key !== SEARCH_INDEX_META_KEY) return true;
+  if (Number(meta.schema) !== SEARCH_INDEX_SCHEMA) return true;
+  return String(meta.signature || '') !== String(signature || '');
+}
+
+async function readLibraryIndexEntries() {
+  return withIdbStore('search_index', 'readonly', (store, _tx, resolve) => {
+    const req = store.getAll();
+    req.onsuccess = () => resolve((req.result || []).filter((entry) => entry && entry.key !== SEARCH_INDEX_META_KEY));
+    req.onerror = () => resolve([]);
+  }, []);
+}
+
+async function ensureLibrarySearchIndex(options = {}) {
+  const force = Boolean(options.force);
+  const [books, annotations, bookmarks, allSummaries] = await Promise.all([
+    getAllBooksFromShelf(),
+    getAnnotationsFromDB(null),
+    getBookmarksFromDB(),
+    withIdbStore('summaries', 'readonly', (store, _tx, resolve) => {
+      const req = store.getAll();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => resolve([]);
+    }, [])
+  ]);
+  const summaries = (allSummaries || []).filter((summary) => recordOwnerId(summary) === activeSyncOwnerId);
+  const signature = librarySearchSignature({ books, annotations, bookmarks, summaries });
+  const existingEntries = force ? [] : await readLibraryIndexEntries();
+  const meta = existingEntries.length
+    ? await withIdbStore('search_index', 'readonly', (store, _tx, resolve) => {
+      const req = store.get(SEARCH_INDEX_META_KEY);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    }, null)
+    : null;
+
+  if (!force && existingEntries.length && !libraryIndexIsStale(meta, signature)) {
+    return { entries: existingEntries, rebuilt: false, signature, indexedAt: Number(meta && meta.builtAt) || 0 };
+  }
+
+  const entries = buildLibrarySearchEntries({ books, annotations, bookmarks, summaries });
+  const builtAt = Date.now();
+  await withIdbStore('search_index', 'readwrite', (store, tx, resolve) => {
+    store.clear();
+    for (const entry of entries) store.put(entry);
+    store.put({
+      key: SEARCH_INDEX_META_KEY,
+      schema: SEARCH_INDEX_SCHEMA,
+      signature,
+      count: entries.length,
+      builtAt
+    });
+    tx.oncomplete = () => resolve(true);
+    tx.onerror = () => resolve(false);
+    tx.onabort = () => resolve(false);
+  }, false);
+  return { entries, rebuilt: true, signature, indexedAt: builtAt };
+}
+
+async function invalidateLibrarySearchIndex() {
+  await withIdbStore('search_index', 'readwrite', (store, tx, resolve) => {
+    store.delete(SEARCH_INDEX_META_KEY);
+    tx.oncomplete = () => resolve(true);
+    tx.onerror = () => resolve(false);
+  }, false);
+}
+
+function searchSnippetFor(text, query, radius = 70) {
+  const source = String(text || '');
+  const q = String(query || '').trim().toLowerCase();
+  const at = q ? source.toLowerCase().indexOf(q) : -1;
+  if (at === -1) return source.length > radius * 2 ? `${source.slice(0, radius * 2)}…` : source;
+  const start = Math.max(0, at - radius);
+  const end = Math.min(source.length, at + q.length + radius);
+  return `${start > 0 ? '…' : ''}${source.slice(start, end)}${end < source.length ? '…' : ''}`;
+}
+
+function scoreLibrarySearchEntry(entry, tokens, phrase, now = Date.now()) {
+  const text = String(entry.searchText || entry.text || '').toLowerCase();
+  const title = String(entry.title || entry.bookTitle || '').toLowerCase();
+  let score = 0;
+  if (phrase && text.includes(phrase)) score += 26;
+  if (phrase && title.includes(phrase)) score += 34;
+  for (const token of tokens) {
+    let hits = 0;
+    let at = text.indexOf(token);
+    while (at !== -1 && hits < 8) { hits += 1; at = text.indexOf(token, at + token.length); }
+    score += hits * 2;
+    if (title.includes(token)) score += 9;
+  }
+  const typeWeight = { annotation: 15, summary: 14, bookmark: 8, book: 1 };
+  score += typeWeight[entry.type] || 0;
+  const updatedAt = Number(entry.updatedAt) || 0;
+  if (updatedAt > 0) {
+    const ageDays = Math.max(0, (now - updatedAt) / 86400000);
+    score += Math.max(0, 2.5 - ageDays / 45);
+  }
+  return score;
+}
+
+function searchLibraryEntries(entries, query, options) {
+  const opts = options || {};
+  const phrase = String(query || '').trim().toLowerCase();
+  const tokens = phrase.split(/\s+/).filter(Boolean);
+  if (!tokens.length) return [];
+  const limit = Math.max(1, Math.min(LIBRARY_SEARCH_MAX_RESULTS, Number(opts.limit) || LIBRARY_SEARCH_MAX_RESULTS));
+  const now = Number(opts.now) || Date.now();
+  const results = [];
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (!entry || entry.key === SEARCH_INDEX_META_KEY) continue;
+    const text = String(entry.searchText || entry.text || '').toLowerCase();
+    if (!tokens.every((token) => text.includes(token))) continue;
+    results.push({
+      entry,
+      score: scoreLibrarySearchEntry(entry, tokens, phrase, now),
+      snippet: searchSnippetFor(entry.text, phrase)
+    });
+  }
+  results.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if ((Number(b.entry.updatedAt) || 0) !== (Number(a.entry.updatedAt) || 0)) {
+      return (Number(b.entry.updatedAt) || 0) - (Number(a.entry.updatedAt) || 0);
+    }
+    return String(a.entry.title || '').localeCompare(String(b.entry.title || ''));
+  });
+  return results.slice(0, limit);
+}
+
+async function searchLibrary(query) {
+  const index = await ensureLibrarySearchIndex();
+  return {
+    results: searchLibraryEntries(index.entries, query),
+    rebuilt: index.rebuilt,
+    indexedAt: index.indexedAt,
+    count: index.entries.length
+  };
+}
+
+// The account comes first so two readers summarizing the same book and mode keep separate rows.
+function savedSummaryKey(bookTitle, mode, ownerId) {
+  return `${String(ownerId || 'local')}::${bookTitle}::${mode || 'summary'}`;
+}
+
+async function saveSummaryToDB({ bookTitle, mode, label, text, createdAt }) {
+  if (!bookTitle || !text) return false;
+  const key = savedSummaryKey(bookTitle, mode, activeSyncOwnerId);
+  const now = Number(createdAt) || Date.now();
+  const ok = await withIdbStore('summaries', 'readwrite', (store, tx, resolve) => {
+    store.put({
+      key,
+      bookTitle,
+      mode: mode || 'summary',
+      label: label || 'Summary',
+      text,
+      ownerId: activeSyncOwnerId,
+      createdAt: now,
+      updatedAt: now
+    });
+    tx.oncomplete = () => resolve(true);
+    tx.onerror = () => resolve(false);
+    tx.onabort = () => resolve(false);
+  }, false);
+  if (ok) invalidateLibrarySearchIndex().catch(() => { });
+  return ok;
+}
+
+async function getSavedSummary(key) {
+  if (!key) return null;
+  return withIdbStore('summaries', 'readonly', (store, _tx, resolve) => {
+    const req = store.get(key);
+    req.onsuccess = () => {
+      const saved = req.result || null;
+      resolve(saved && recordOwnerId(saved) === activeSyncOwnerId ? saved : null);
+    };
+    req.onerror = () => resolve(null);
+  }, null);
+}
+
+// --- IN-BOOK SEARCH + LIBRARY COMMAND PALETTE ---
 const searchModal = document.getElementById('searchModal');
 const openSearchBtn = document.getElementById('openSearchBtn');
 const searchInput = document.getElementById('searchInput');
 const searchStatus = document.getElementById('searchStatus');
 const searchResultsList = document.getElementById('searchResultsList');
+const searchDocTab = document.getElementById('searchDocTab');
+const searchLibraryTab = document.getElementById('searchLibraryTab');
 
-const SEARCH_MAX_RESULTS = 100;
 let searchDebounceTimer = null;
 let searchFlashTimer = null;
+let searchMode = 'document';
+let librarySearchToken = 0;
+
+function getChapterTitleForPage(pageIdx) {
+  if (!bookChapters || bookChapters.length === 0) return '';
+  return getCurrentChapter(pageIdx).title || '';
+}
+
+function flashSearchHit(sentenceIdx) {
+  const el = document.getElementById(`sent-${sentenceIdx}`);
+  if (!el) return;
+  el.classList.add('search-hit');
+  if (searchFlashTimer) clearTimeout(searchFlashTimer);
+  searchFlashTimer = setTimeout(() => el.classList.remove('search-hit'), 2800);
+}
+
+function jumpToSearchMatch(m) {
+  const items = bookPages[m.page];
+  if (!items) return;
+  stopAudio();
+  currentPage = m.page;
+  currentSentenceIdx = Math.min(m.sentence, Math.max(0, items.length - 1));
+  closeModalById('searchModal');
+  renderPage(currentPage);   // re-centres and highlights the matched sentence
+  flashSearchHit(currentSentenceIdx);
+}
 
 // Pure function (no DOM access) so it can be tested on its own: case-insensitive matches of
 // `query` across the book's pages. One result per sentence; image blocks are searched by caption.
@@ -9891,31 +10593,7 @@ function findSearchMatches(pages, query, maxResults = SEARCH_MAX_RESULTS) {
   return matches;
 }
 
-function getChapterTitleForPage(pageIdx) {
-  if (!bookChapters || bookChapters.length === 0) return '';
-  return getCurrentChapter(pageIdx).title || '';
-}
-
-function flashSearchHit(sentenceIdx) {
-  const el = document.getElementById(`sent-${sentenceIdx}`);
-  if (!el) return;
-  el.classList.add('search-hit');
-  if (searchFlashTimer) clearTimeout(searchFlashTimer);
-  searchFlashTimer = setTimeout(() => el.classList.remove('search-hit'), 2800);
-}
-
-function jumpToSearchMatch(m) {
-  const items = bookPages[m.page];
-  if (!items) return;
-  stopAudio();
-  currentPage = m.page;
-  currentSentenceIdx = Math.min(m.sentence, Math.max(0, items.length - 1));
-  closeModalById('searchModal');
-  renderPage(currentPage);   // re-centres and highlights the matched sentence
-  flashSearchHit(currentSentenceIdx);
-}
-
-function renderSearchResults(query) {
+function renderDocumentSearchResults(query) {
   const q = String(query || '').trim();
   searchResultsList.innerHTML = '';
 
@@ -9926,7 +10604,7 @@ function renderSearchResults(query) {
 
   const matches = findSearchMatches(bookPages, q);
   if (matches.length === 0) {
-    searchStatus.textContent = `No matches for "${q}".`;
+    searchStatus.textContent = `No matches for "${q}" in this document. Try Whole library.`;
     return;
   }
 
@@ -9934,7 +10612,7 @@ function renderSearchResults(query) {
 
   matches.forEach(m => {
     const card = document.createElement('div');
-    card.className = 'shelf-card';
+    card.className = 'shelf-card search-result-item';
     const chapterTitle = getChapterTitleForPage(m.page);
     card.innerHTML = `
       <div class="shelf-card-info">
@@ -9950,38 +10628,226 @@ function renderSearchResults(query) {
   });
 }
 
-function openSearchModal() {
-  searchModal.style.display = 'flex';
-  searchInput.value = '';
-  renderSearchResults('');
-  setTimeout(() => searchInput.focus(), 60);
+function highlightSearchText(text, query) {
+  const q = String(query || '').trim();
+  const source = String(text || '');
+  if (!q) return escapeHtml(source);
+  const at = source.toLowerCase().indexOf(q.toLowerCase());
+  if (at === -1) return escapeHtml(source);
+  return escapeHtml(source.slice(0, at)) + '<mark>' + escapeHtml(source.slice(at, at + q.length)) + '</mark>' + escapeHtml(source.slice(at + q.length));
 }
 
-openSearchBtn.addEventListener('click', openSearchModal);
+const LIBRARY_COMMANDS = [
+  { id: 'shelf', label: 'Open My Shelf', hint: 'Browse and resume saved books', run: () => showShelfModal('shelf') },
+  { id: 'import', label: 'Open a document', hint: 'Import EPUB, PDF, DOCX, text or markdown', run: () => openImportModal() },
+  { id: 'bookmarks', label: 'Open Bookmarks', hint: 'Jump to saved passages', run: () => showBookmarksModal() },
+  { id: 'annotations', label: 'Open Margin Notes & Highlights', hint: 'Review notes from this library', run: () => showAnnotationsModal() },
+  { id: 'study', label: 'Export Study Kit', hint: 'Markdown and Anki cards from notes', run: () => showStudyKitModal() },
+  { id: 'drill', label: 'Start Audio Drill', hint: 'Active recall from your notes', run: () => openAudioDrillModal() },
+  { id: 'summary', label: 'Generate a summary', hint: 'Summarize the current section or document', run: () => summarizeBtn.click() },
+  { id: 'companion', label: 'Open Reading Companion', hint: 'Explain, question and discuss the current passage', run: () => openCompanionDrawer() },
+  { id: 'jump', label: 'Jump to a page or chapter', hint: 'Navigate the open document', run: () => openJumpModal() },
+  { id: 'options', label: 'Open Reading Options', hint: 'Voice, typography, caps and custom keys', run: () => openOptionsModal() }
+];
 
-searchInput.addEventListener('input', () => {
-  if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
-  searchDebounceTimer = setTimeout(() => renderSearchResults(searchInput.value), 180);
-});
+function renderLibraryCommands(query) {
+  const q = String(query || '').replace(/^>/, '').trim().toLowerCase();
+  searchResultsList.innerHTML = '';
+  const matches = LIBRARY_COMMANDS.filter((command) => {
+    if (!q) return true;
+    return `${command.label} ${command.hint}`.toLowerCase().includes(q);
+  });
+  searchStatus.textContent = matches.length
+    ? `${matches.length} command${matches.length === 1 ? '' : 's'} — type to search books, notes, bookmarks and summaries.`
+    : 'No command matches. Type to search the whole library.';
+  matches.forEach((command) => {
+    const card = document.createElement('div');
+    card.className = 'shelf-card search-result-item command-result';
+    card.innerHTML = `
+      <div class="shelf-card-info">
+        <span class="library-result-type">Command</span>
+        <span class="shelf-card-title">${escapeHtml(command.label)}</span>
+        <span class="shelf-card-sub">${escapeHtml(command.hint)}</span>
+      </div>
+      <div class="shelf-action-group"><span style="font-size:0.8rem; color:var(--accent); font-weight:600;">Run →</span></div>
+    `;
+    card.addEventListener('click', () => {
+      closeModalById('searchModal');
+      command.run();
+    });
+    searchResultsList.appendChild(card);
+  });
+}
 
-searchInput.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') {
-    const first = searchResultsList.querySelector('.shelf-card');
-    if (first) first.click();
+async function openLibrarySearchResult(result) {
+  const entry = result && result.entry;
+  if (!entry) return;
+  const books = await getAllBooksFromShelf();
+  const book = books.find((candidate) => candidate && candidate.title === entry.bookTitle);
+  if (!book) {
+    showToast('That book is no longer on this device. Open My Shelf to re-import it.');
+    return;
   }
-});
 
-// Esc closes the new modals; "/" opens search (like a desktop reader) when not typing
+  closeModalById('searchModal');
+  await openShelfBook(book);
+
+  if (entry.type === 'summary') {
+    const saved = await getSavedSummary(entry.summaryKey);
+    if (!saved) {
+      showToast('That saved summary is no longer on this device.');
+      return;
+    }
+    presentSummaryText(saved.text, saved.label, saved.bookTitle);
+    return;
+  }
+
+  const page = Math.max(0, Math.min(Number(entry.page) || 0, Math.max(0, bookPages.length - 1)));
+  const items = bookPages[page] || [];
+  currentPage = page;
+  currentSentenceIdx = Math.max(0, Math.min(Number(entry.sentenceIdx) || 0, Math.max(0, items.length - 1)));
+  renderPage(currentPage);
+}
+
+function buildLibraryResultCard(result, query) {
+  const entry = result.entry;
+  const card = document.createElement('div');
+  card.className = 'shelf-card search-result-item library-result';
+  const labels = { book: 'Book', annotation: 'Note', bookmark: 'Bookmark', summary: 'Summary' };
+  const detail = entry.type === 'book'
+    ? `Page ${entry.page + 1}`
+    : entry.type === 'summary'
+      ? 'Saved summary'
+      : `Page ${entry.page + 1}`;
+  card.innerHTML = `
+    <div class="shelf-card-info">
+      <span class="library-result-type">${labels[entry.type] || 'Result'}</span>
+      <span class="shelf-card-title">${escapeHtml(entry.title || entry.bookTitle)}</span>
+      <span class="shelf-card-sub">${escapeHtml(entry.bookTitle)} · ${escapeHtml(detail)}</span>
+      <span class="shelf-card-sub library-result-snippet">${highlightSearchText(result.snippet, query)}</span>
+    </div>
+    <div class="shelf-action-group"><span style="font-size:0.8rem; color:var(--accent); font-weight:600;">Open →</span></div>
+  `;
+  card.addEventListener('click', () => openLibrarySearchResult(result));
+  return card;
+}
+
+async function renderLibrarySearchResults(query) {
+  const q = String(query || '').trim();
+  const token = ++librarySearchToken;
+  if (!q || q.startsWith('>')) {
+    renderLibraryCommands(q);
+    return;
+  }
+
+  searchResultsList.innerHTML = '';
+  searchStatus.textContent = 'Searching books, notes, bookmarks and summaries…';
+  try {
+    const payload = await searchLibrary(q);
+    if (token !== librarySearchToken || searchMode !== 'library') return;
+    searchResultsList.innerHTML = '';
+    if (!payload.results.length) {
+      searchStatus.textContent = `No library matches for "${q}". Try a shorter word or a note's phrase.`;
+      return;
+    }
+    searchStatus.textContent = `${payload.results.length}${payload.results.length >= LIBRARY_SEARCH_MAX_RESULTS ? '+' : ''} result${payload.results.length === 1 ? '' : 's'} · ${payload.count} indexed passages`;
+    payload.results.forEach((result) => searchResultsList.appendChild(buildLibraryResultCard(result, q)));
+  } catch (err) {
+    if (token !== librarySearchToken) return;
+    searchStatus.textContent = 'The library index could not be read. Try again.';
+    console.warn('Library search failed:', err);
+  }
+}
+
+function setSearchMode(mode) {
+  searchMode = mode === 'library' ? 'library' : 'document';
+  const library = searchMode === 'library';
+  if (searchDocTab) {
+    searchDocTab.classList.toggle('active', !library);
+    searchDocTab.setAttribute('aria-selected', String(!library));
+  }
+  if (searchLibraryTab) {
+    searchLibraryTab.classList.toggle('active', library);
+    searchLibraryTab.setAttribute('aria-selected', String(library));
+  }
+  if (searchInput) {
+    searchInput.placeholder = library
+      ? 'Search books, notes, bookmarks, summaries…'
+      : 'Search this document...';
+  }
+  if (searchResultsList) searchResultsList.innerHTML = '';
+  renderSearchResults(searchInput ? searchInput.value : '');
+}
+
+function renderSearchResults(query) {
+  if (searchMode === 'library') {
+    renderLibrarySearchResults(query);
+    return;
+  }
+  renderDocumentSearchResults(query);
+}
+
+function openSearchModal(mode = 'document') {
+  searchModal.style.display = 'flex';
+  if (searchInput) searchInput.value = '';
+  setSearchMode(mode);
+  setTimeout(() => searchInput && searchInput.focus(), 60);
+}
+
+if (openSearchBtn) openSearchBtn.addEventListener('click', () => openSearchModal('document'));
+if (searchDocTab) searchDocTab.addEventListener('click', () => setSearchMode('document'));
+if (searchLibraryTab) searchLibraryTab.addEventListener('click', () => setSearchMode('library'));
+
+const navLibrarySearch = document.getElementById('navLibrarySearch');
+if (navLibrarySearch) {
+  navLibrarySearch.addEventListener('click', () => {
+    closeDrawer();
+    openSearchModal('library');
+  });
+}
+
+if (searchInput) {
+  searchInput.addEventListener('input', () => {
+    if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = setTimeout(() => renderSearchResults(searchInput.value), 180);
+  });
+
+  searchInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      const first = searchResultsList.querySelector('.search-result-item');
+      if (first) first.click();
+    }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      const items = Array.from(searchResultsList.querySelectorAll('.search-result-item'));
+      if (!items.length) return;
+      e.preventDefault();
+      const active = items.findIndex((item) => item.classList.contains('search-result-active'));
+      let next = e.key === 'ArrowDown' ? active + 1 : active - 1;
+      if (next < 0) next = items.length - 1;
+      if (next >= items.length) next = 0;
+      items.forEach((item, idx) => item.classList.toggle('search-result-active', idx === next));
+      items[next].scrollIntoView({ block: 'nearest' });
+    }
+  });
+}
+
+// Esc closes the new modals; "/" opens document search and Cmd/Ctrl+K opens the library palette
+// from anywhere, including while a field is focused.
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (searchModal.style.display === 'flex') closeModalById('searchModal');
     else if (sleepTimerModal.style.display === 'flex') closeModalById('sleepTimerModal');
     return;
   }
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && String(e.key).toLowerCase() === 'k') {
+    e.preventDefault();
+    openSearchModal('library');
+    return;
+  }
   if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey &&
     !/^(input|textarea|select)$/i.test(e.target?.tagName || '')) {
     e.preventDefault();
-    openSearchModal();
+    openSearchModal('document');
   }
 });
 

@@ -1534,6 +1534,94 @@ button:not(:disabled):not(.player-btn-main):active {
   gap: 0.5rem;
 }
 
+/* Search doubles as the command palette. The mode tabs make the scope explicit before a query is
+   typed, so a reader never wonders whether they are searching the open page or the whole shelf. */
+.search-palette-card { max-width: 560px; }
+.search-mode-tabs {
+  display: flex;
+  gap: 0.35rem;
+  margin-bottom: 0.65rem;
+  padding: 0.2rem;
+  border-radius: 9px;
+  background: var(--bg-main);
+  border: 1px solid var(--border);
+}
+.search-mode-tab {
+  flex: 1;
+  min-height: 34px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.search-mode-tab.active {
+  background: var(--panel-bg);
+  color: var(--text-main);
+  box-shadow: 0 1px 3px rgba(0,0,0,0.12);
+}
+.search-palette-hint {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.library-result-type {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--accent);
+  text-transform: uppercase;
+}
+.library-result-snippet {
+  display: block;
+  line-height: 1.45;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.library-result-snippet mark {
+  background: var(--accent-soft);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 1px;
+}
+.command-result .shelf-card-title { color: var(--text-main); }
+.command-result .shelf-card-sub { color: var(--text-muted); }
+.search-result-active { border-color: var(--accent); background: var(--accent-soft); }
+
+/* Preflight estimates sit next to the action they describe: the reader sees the cost and time
+   before a long summary or export begins, not after a credit is spent. */
+.action-preflight {
+  margin: 0.65rem 0 0.35rem;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-main);
+  color: var(--text-main);
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+.action-preflight-sub {
+  margin-top: 0.25rem;
+  color: var(--text-muted);
+  font-size: 0.74rem;
+  line-height: 1.4;
+}
+.action-preflight.blocked {
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #ef4444;
+}
+.action-cap-usage {
+  margin-top: 0.55rem;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
 .shelf-card {
   display: flex;
   justify-content: space-between;

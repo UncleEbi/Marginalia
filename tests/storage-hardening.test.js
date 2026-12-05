@@ -67,17 +67,18 @@ test('a fresh database gets every store exactly once', () => {
   upgradeBookshelfSchema(db, tx, 0);
 
   assert.deepEqual(created, [
-    'books', 'bookmarks', 'annotations', 'vocabulary', 'audio_cache', 'pdf_binaries'
+    'books', 'bookmarks', 'annotations', 'vocabulary', 'audio_cache', 'pdf_binaries',
+    'search_index', 'summaries'
   ]);
   assert.deepEqual(createdIndexes, ['audio_cache.lastAccessedAt']);
 });
 
 test('an up-to-date shelf is left completely alone', () => {
   const { db, tx, created, createdIndexes, cursorRequests } = makeDb({
-    stores: ['books', 'bookmarks', 'annotations', 'vocabulary', 'audio_cache', 'pdf_binaries'],
+    stores: ['books', 'bookmarks', 'annotations', 'vocabulary', 'audio_cache', 'pdf_binaries', 'search_index', 'summaries'],
     indexes: { audio_cache: ['lastAccessedAt'] }
   });
-  upgradeBookshelfSchema(db, tx, 5);
+  upgradeBookshelfSchema(db, tx, 6);
 
   assert.deepEqual(created, [], 'no store is created twice');
   assert.deepEqual(createdIndexes, [], 'no index is created twice');
