@@ -18,6 +18,7 @@ const searchSnippetFor = extractFunction('searchSnippetFor');
 const scoreLibrarySearchEntry = extractFunction('scoreLibrarySearchEntry');
 const searchLibraryEntries = extractFunction('searchLibraryEntries');
 const savedSummaryKey = extractFunction('savedSummaryKey');
+const libraryCommandMatches = extractFunction('libraryCommandMatches');
 
 globalThis.librarySearchTextForItem = librarySearchTextForItem;
 globalThis.libraryPageText = libraryPageText;
@@ -26,6 +27,10 @@ globalThis.scoreLibrarySearchEntry = scoreLibrarySearchEntry;
 globalThis.SEARCH_INDEX_META_KEY = '__library_meta__';
 globalThis.SEARCH_INDEX_SCHEMA = 1;
 globalThis.LIBRARY_SEARCH_MAX_RESULTS = 60;
+globalThis.LIBRARY_COMMANDS = [
+  { id: 'options', label: 'Open Reading Options', hint: 'Voice, typography, caps and custom keys' },
+  { id: 'summary', label: 'Generate a summary', hint: 'Summarize the current section or document' }
+];
 
 const books = [
   {
@@ -77,6 +82,13 @@ const summaries = [
     updatedAt: 4_000
   }
 ];
+
+test('typing a command name still finds that command', () => {
+  assert.deepEqual(libraryCommandMatches('options').map((command) => command.id), ['options']);
+  assert.deepEqual(libraryCommandMatches('> summary').map((command) => command.id), ['summary']);
+  assert.equal(libraryCommandMatches('').length, 2, 'an empty query lists every command');
+  assert.deepEqual(libraryCommandMatches('no such command'), []);
+});
 
 test('saved summaries are keyed per account, so two readers cannot overwrite each other', () => {
   assert.notEqual(

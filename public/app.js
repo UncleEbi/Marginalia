@@ -10650,33 +10650,39 @@ const LIBRARY_COMMANDS = [
   { id: 'options', label: 'Open Reading Options', hint: 'Voice, typography, caps and custom keys', run: () => openOptionsModal() }
 ];
 
-function renderLibraryCommands(query) {
+function libraryCommandMatches(query) {
   const q = String(query || '').replace(/^>/, '').trim().toLowerCase();
-  searchResultsList.innerHTML = '';
-  const matches = LIBRARY_COMMANDS.filter((command) => {
+  return LIBRARY_COMMANDS.filter((command) => {
     if (!q) return true;
     return `${command.label} ${command.hint}`.toLowerCase().includes(q);
   });
+}
+
+function appendLibraryCommandCard(command) {
+  const card = document.createElement('div');
+  card.className = 'shelf-card search-result-item command-result';
+  card.innerHTML = `
+    <div class="shelf-card-info">
+      <span class="library-result-type">Command</span>
+      <span class="shelf-card-title">${escapeHtml(command.label)}</span>
+      <span class="shelf-card-sub">${escapeHtml(command.hint)}</span>
+    </div>
+    <div class="shelf-action-group"><span style="font-size:0.8rem; color:var(--accent); font-weight:600;">Run →</span></div>
+  `;
+  card.addEventListener('click', () => {
+    closeModalById('searchModal');
+    command.run();
+  });
+  searchResultsList.appendChild(card);
+}
+
+function renderLibraryCommands(query) {
+  const matches = libraryCommandMatches(query);
+  searchResultsList.innerHTML = '';
   searchStatus.textContent = matches.length
     ? `${matches.length} command${matches.length === 1 ? '' : 's'} — type to search books, notes, bookmarks and summaries.`
     : 'No command matches. Type to search the whole library.';
-  matches.forEach((command) => {
-    const card = document.createElement('div');
-    card.className = 'shelf-card search-result-item command-result';
-    card.innerHTML = `
-      <div class="shelf-card-info">
-        <span class="library-result-type">Command</span>
-        <span class="shelf-card-title">${escapeHtml(command.label)}</span>
-        <span class="shelf-card-sub">${escapeHtml(command.hint)}</span>
-      </div>
-      <div class="shelf-action-group"><span style="font-size:0.8rem; color:var(--accent); font-weight:600;">Run →</span></div>
-    `;
-    card.addEventListener('click', () => {
-      closeModalById('searchModal');
-      command.run();
-    });
-    searchResultsList.appendChild(card);
-  });
+  matches.forEach(appendLibraryCommandCard);
 }
 
 async function openLibrarySearchResult(result) {
@@ -10740,21 +10746,30 @@ async function renderLibrarySearchResults(query) {
     return;
   }
 
+  const commandMatches = libraryCommandMatches(q);
+  const commandLabel = `${commandMatches.length} command${commandMatches.length === 1 ? '' : 's'}`;
   searchResultsList.innerHTML = '';
-  searchStatus.textContent = 'Searching books, notes, bookmarks and summaries…';
+  searchStatus.textContent = commandMatches.length
+    ? `${commandLabel} · Searching books, notes, bookmarks and summaries…`
+    : 'Searching books, notes, bookmarks and summaries…';
+  commandMatches.forEach(appendLibraryCommandCard);
   try {
     const payload = await searchLibrary(q);
     if (token !== librarySearchToken || searchMode !== 'library') return;
-    searchResultsList.innerHTML = '';
-    if (!payload.results.length) {
-      searchStatus.textContent = `No library matches for "${q}". Try a shorter word or a note's phrase.`;
-      return;
+    const parts = [];
+    if (commandMatches.length) parts.push(commandLabel);
+    if (payload.results.length) {
+      parts.push(`${payload.results.length}${payload.results.length >= LIBRARY_SEARCH_MAX_RESULTS ? '+' : ''} result${payload.results.length === 1 ? '' : 's'} · ${payload.count} indexed passages`);
+    } else {
+      parts.push(`No library matches for "${q}"`);
     }
-    searchStatus.textContent = `${payload.results.length}${payload.results.length >= LIBRARY_SEARCH_MAX_RESULTS ? '+' : ''} result${payload.results.length === 1 ? '' : 's'} · ${payload.count} indexed passages`;
+    searchStatus.textContent = parts.join(' · ');
     payload.results.forEach((result) => searchResultsList.appendChild(buildLibraryResultCard(result, q)));
   } catch (err) {
     if (token !== librarySearchToken) return;
-    searchStatus.textContent = 'The library index could not be read. Try again.';
+    searchStatus.textContent = commandMatches.length
+      ? `${commandLabel} · library search is unavailable right now.`
+      : 'The library index could not be read. Try again.';
     console.warn('Library search failed:', err);
   }
 }
