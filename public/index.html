@@ -13,7 +13,10 @@
     } catch (e) { /* storage unavailable (private mode): keep the default */ }
   </script>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <!-- Pinch-zoom stays enabled: blocking it (maximum-scale=1, user-scalable=no) is a WCAG 1.4.4
+       failure and a real barrier for low-vision readers, who are a large part of this audience.
+       Double-tap zoom is not needed for the app chrome, but nothing here prevents it either. -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="turnstile-site-key" content="0x4AAAAAAGc4yDQRWCgALFiI">
   <!-- Browser Tab Title -->
   <title>Marginalia — Reading Made Easy</title>
@@ -115,10 +118,22 @@
   <link rel="stylesheet" href="style.css" />
 
   <!-- Client-Side Document Parsers (mammoth and JSZip still publish classic UMD builds) -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-  <!-- Supabase Client -->
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <!-- Every CDN script is pinned to an exact version and carries an SRI hash: a hijacked or rotated
+       CDN file then fails to execute instead of running in our origin. These scripts run with access
+       to localStorage (session token, BYOK keys), so an unverified one would be enough to exfiltrate
+       both. Supabase was on the floating "@2" tag, whose bytes change on every release and cannot be
+       hashed; it is now pinned to 2.120.0. Turnstile is loaded dynamically by Cloudflare's own loader
+       and cannot carry SRI here; the CSP script-src covers it instead. -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"
+          integrity="sha384-nFoSjZIoH3CCp8W639jJyQkuPHinJ2NHe7on1xvlUA7SuGfJAfvMldrsoAVm6ECz"
+          crossorigin="anonymous"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"
+          integrity="sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG"
+          crossorigin="anonymous"></script>
+  <!-- Supabase Client (pinned: an SRI hash is only valid for an exact version) -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0"
+          integrity="sha384-WNkkpSDVun++lc5olg6hk3UJoG6WIndnfdfLtjOTYBJYWqroRMUETn46wGgXAmM5"
+          crossorigin="anonymous"></script>
 
   <!-- PDF.js v4+ ships ES modules only (the old pdf.min.js UMD build is gone), so it is imported
        in the module script below and handed to the classic app.js through window.pdfjsLib /
@@ -147,6 +162,9 @@
           standardFontDataUrl: `${PDFJS_BASE}/standard_fonts/`,
           smartCleanup: localStorage.getItem('marginalia_smart_pdf_cleanup') !== 'off'
         });
+      // Page View opens a second document from the same PDF bytes; it needs a copy so this load does
+      // not detach the buffer the reader is still displaying.
+      window.clonePdfData = pdfExtract.clonePdfData;
       // Flat image scans have no text layer, so app.js falls back to rendering each page as an
       // image for the OCR endpoint. Same pinned font data as extraction.
       window.renderPdfPages = (lib, data, onPage, options) =>
@@ -339,7 +357,7 @@
       </div>
 
       <!-- Response Stream / Conversation Area -->
-      <div class="companion-responses" id="companionResponses">
+      <div class="companion-responses" id="companionResponses" role="log" aria-live="polite" aria-atomic="false">
         <div class="companion-welcome">
           Ask questions, simplify dense paragraphs, or test your comprehension without losing your place in the text.
           <div style="margin-top:0.45rem; font-size:0.74rem; color:var(--text-muted); line-height:1.45;">
@@ -432,9 +450,9 @@
   </div>
 
   <!-- JUMP & CHAPTER SELECTOR MODAL -->
-  <div id="jumpModal" class="modal-overlay">
+  <div id="jumpModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="jumpModalTitle">
     <div class="modal-card">
-      <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-book-open"/></svg> Jump to Section</div>
+      <div class="modal-title" id="jumpModalTitle"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-book-open"/></svg> Jump to Section</div>
 
       <div class="jump-current-pos" style="display:flex; justify-content:space-between; align-items:center;">
         <div>
@@ -474,10 +492,10 @@
   </div>
 
   <!-- USER PROFILE MODAL -->
-  <div id="profileModal" class="modal-overlay">
+  <div id="profileModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="profileModalTitle">
     <div class="modal-card" style="max-width:400px;">
       <div class="modal-header-bar" style="margin-bottom:0.4rem; padding-bottom:0.6rem;">
-        <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-user"/></svg> Account & Profile</div>
+        <div class="modal-title" id="profileModalTitle"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-user"/></svg> Account & Profile</div>
         <button class="bookmark-ribbon-btn" data-close="profileModal" style="font-size:1.1rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-close"/></svg></button>
       </div>
 
@@ -538,9 +556,9 @@
   </div>
 
   <!-- IMPORT NEW DOCUMENT MODAL -->
-  <div id="importModal" class="modal-overlay">
+  <div id="importModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="importModalTitle">
     <div class="modal-card">
-      <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-folder-open"/></svg> Import New Document</div>
+      <div class="modal-title" id="importModalTitle"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-folder-open"/></svg> Import New Document</div>
       <p style="font-size:0.82rem; color:var(--text-muted); margin-bottom:1rem;">
         Open a document file from your device or paste a web article link to read with synchronized audio.
       </p>
@@ -568,7 +586,7 @@
   </div>
 
   <!-- MY SHELF MODAL -->
-  <div id="shelfModal" class="modal-overlay">
+  <div id="shelfModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="shelfModalTitle">
     <div class="modal-card">
       <div class="modal-title" id="shelfModalTitle"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-library"/></svg> My Shelf</div>
       <p style="font-size:0.82rem; color:var(--text-muted);">
@@ -586,9 +604,9 @@
   </div>
 
   <!-- BOOKMARKS MODAL -->
-  <div id="bookmarksModal" class="modal-overlay">
+  <div id="bookmarksModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="bookmarksModalTitle">
     <div class="modal-card">
-      <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-bookmark"/></svg> Saved Bookmarks</div>
+      <div class="modal-title" id="bookmarksModalTitle"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-bookmark"/></svg> Saved Bookmarks</div>
       <p style="font-size:0.8rem; color:var(--text-muted);">
         Bookmarks sync with your account, including the quoted sentence. Your books stay on this device.
       </p>
@@ -600,10 +618,10 @@
   </div>
 
   <!-- NOTE MODAL (Margin Notes) -->
-  <div id="noteModal" class="modal-overlay">
+  <div id="noteModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="noteModalTitle">
     <div class="modal-card" style="max-width:420px;">
       <div class="modal-header-bar">
-        <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-note"/></svg> Add Margin Note</div>
+        <div class="modal-title" id="noteModalTitle"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-note"/></svg> Add Margin Note</div>
         <button class="bookmark-ribbon-btn" data-close="noteModal" style="font-size:1.1rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-close"/></svg></button>
       </div>
       <blockquote id="noteModalQuote" style="font-size:0.83rem; font-style:italic; border-left:3px solid var(--accent); padding-left:0.6rem; margin:0.5rem 0; color:var(--text-muted); max-height:80px; overflow-y:auto; word-break:break-word;"></blockquote>
@@ -621,10 +639,10 @@
   </div>
 
   <!-- ANNOTATIONS MODAL -->
-  <div id="annotationsModal" class="modal-overlay">
+  <div id="annotationsModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="annotationsModalTitle">
     <div class="modal-card">
       <div class="modal-header-bar">
-        <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-note"/></svg> Margin Notes & Highlights</div>
+        <div class="modal-title" id="annotationsModalTitle"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-note"/></svg> Margin Notes & Highlights</div>
         <button class="bookmark-ribbon-btn" data-close="annotationsModal" style="font-size:1.1rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-close"/></svg></button>
       </div>
       <div id="annotationsModalList" class="modal-scrollable-list"></div>
@@ -638,10 +656,10 @@
   </div>
 
   <!-- STUDY KIT EXPORT MODAL -->
-  <div id="studyKitModal" class="modal-overlay">
+  <div id="studyKitModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="studyKitModalTitle">
     <div class="modal-card" style="max-width:540px;">
       <div class="modal-header-bar">
-        <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-study"/></svg> Export Study Kit</div>
+        <div class="modal-title" id="studyKitModalTitle"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-study"/></svg> Export Study Kit</div>
         <button class="bookmark-ribbon-btn" data-close="studyKitModal" style="font-size:1.1rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-close"/></svg></button>
       </div>
       <p style="font-size:0.82rem; color:var(--text-muted); margin-bottom:0.75rem;">
@@ -671,10 +689,10 @@
   </div>
 
   <!-- SLEEP TIMER MODAL -->
-  <div id="sleepTimerModal" class="modal-overlay">
+  <div id="sleepTimerModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="sleepTimerModalTitle">
     <div class="modal-card">
       <div class="modal-header-bar">
-        <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-moon"/></svg> Sleep Timer</div>
+        <div class="modal-title" id="sleepTimerModalTitle"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-moon"/></svg> Sleep Timer</div>
         <button class="bookmark-ribbon-btn" data-close="sleepTimerModal" style="font-size:1.1rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-close"/></svg></button>
       </div>
 
@@ -701,10 +719,10 @@
   </div>
 
   <!-- IN-BOOK SEARCH MODAL -->
-  <div id="searchModal" class="modal-overlay">
+  <div id="searchModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="searchModalTitle">
     <div class="modal-card">
       <div class="modal-header-bar">
-        <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-search"/></svg> Search in Document</div>
+        <div class="modal-title" id="searchModalTitle"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-search"/></svg> Search in Document</div>
         <button class="bookmark-ribbon-btn" data-close="searchModal" style="font-size:1.1rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-close"/></svg></button>
       </div>
 
@@ -721,10 +739,10 @@
   </div>
 
   <!-- OPTIONS MODAL -->
-  <div id="optionsModal" class="modal-overlay">
+  <div id="optionsModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="optionsModalTitle">
     <div class="modal-card">
       <div class="modal-header-bar">
-        <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-settings"/></svg> Reading Options</div>
+        <div class="modal-title" id="optionsModalTitle"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-settings"/></svg> Reading Options</div>
         <button class="bookmark-ribbon-btn" data-close="optionsModal" style="font-size:1.1rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-close"/></svg></button>
       </div>
 
@@ -887,9 +905,9 @@
   </div>
 
   <!-- ABOUT MODAL -->
-  <div id="aboutModal" class="modal-overlay">
+  <div id="aboutModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="aboutModalTitle">
     <div class="modal-card">
-      <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-info"/></svg> About Marginalia</div>
+      <div class="modal-title" id="aboutModalTitle"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-info"/></svg> About Marginalia</div>
       <p style="font-size:0.85rem; color:var(--text-muted); line-height:1.6;">
         Marginalia is an adaptive read-along reader with client-side document processing, native and neural TTS, and AI summaries.
       </p>
@@ -904,9 +922,9 @@
   </div>
 
   <!-- AI SUMMARY MODAL -->
-  <div id="summaryModal" class="modal-overlay">
+  <div id="summaryModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="summaryModalTitle">
     <div class="modal-card">
-      <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-sparkles"/></svg> AI Document Summary</div>
+      <div class="modal-title" id="summaryModalTitle"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-sparkles"/></svg> AI Document Summary</div>
       <p style="font-size:0.85rem; color:var(--text-muted);">
         Select summary scope. You can listen to the resulting summary immediately.
       </p>
@@ -935,7 +953,7 @@
   </div>
 
   <!-- AUDIO EXPORT PROGRESS MODAL -->
-  <div id="audioExportModal" class="modal-overlay">
+  <div id="audioExportModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="audioExportTitle">
     <div class="modal-card" style="max-width:380px; text-align:center;">
       <div class="modal-title" id="audioExportTitle"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-download"/></svg> Exporting Audio</div>
       <p id="audioExportStatusText" style="font-size:0.85rem; color:var(--text-muted); margin:0.8rem 0;">Preparing audio chunks...</p>
@@ -947,9 +965,9 @@
   </div>
 
   <!-- PAYWALL MODAL -->
-  <div id="paywallModal" class="modal-overlay">
+  <div id="paywallModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="paywallModalTitle">
     <div class="modal-card">
-      <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-star"/></svg> Upgrade to Pro</div>
+      <div class="modal-title" id="paywallModalTitle"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-star"/></svg> Upgrade to Pro</div>
       <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:0.6rem;">
         Your free trial credits have ended. Add your personal key in Options to use cloud features for free, or pick a plan below.
       </p>
@@ -967,10 +985,10 @@
   </div>
 
   <!-- AUTH MODAL -->
-  <div id="authModal" class="modal-overlay">
+  <div id="authModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
     <div class="modal-card" style="max-width:390px;">
       <div class="modal-header-bar" style="margin-bottom:0.25rem; padding-bottom:0.5rem;">
-        <div class="modal-title">Account Access</div>
+        <div class="modal-title" id="authModalTitle">Account Access</div>
         <button class="bookmark-ribbon-btn" data-close="authModal" style="font-size:1.1rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-close"/></svg></button>
       </div>
 
@@ -978,7 +996,7 @@
         Sign in to access your free trial summaries and neural voice quota.
       </p>
 
-      <div id="authStatusAlert" style="display:none; font-size:0.8rem; padding:0.6rem 0.75rem; border-radius:6px; line-height:1.35; margin-bottom:0.75rem;"></div>
+      <div id="authStatusAlert" role="alert" aria-live="assertive" style="display:none; font-size:0.8rem; padding:0.6rem 0.75rem; border-radius:6px; line-height:1.35; margin-bottom:0.75rem;"></div>
 
       <div class="auth-form-group">
         <label class="auth-label">Email Address</label>
@@ -1011,10 +1029,10 @@
   <!-- PASSWORD RECOVERY MODAL -->
   <!-- Shown only when the page is opened from a Supabase recovery email. The session travels in the
        URL hash, and /api/auth applies the change so this screen needs nothing but the new password. -->
-  <div id="recoveryModal" class="modal-overlay">
+  <div id="recoveryModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="recoveryModalTitle">
     <div class="modal-card" style="max-width:390px;">
       <div class="modal-header-bar" style="margin-bottom:0.25rem; padding-bottom:0.5rem;">
-        <div class="modal-title">Set a New Password</div>
+        <div class="modal-title" id="recoveryModalTitle">Set a New Password</div>
         <button class="bookmark-ribbon-btn" data-close="recoveryModal" style="font-size:1.1rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-close"/></svg></button>
       </div>
 
@@ -1087,10 +1105,10 @@
   </aside>
 
   <!-- AUDIO DRILL SETUP MODAL -->
-  <div id="audioDrillModal" class="modal-overlay">
+  <div id="audioDrillModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="audioDrillModalTitle">
     <div class="modal-card" style="max-width:480px;">
       <div class="modal-header-bar">
-        <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-headphone"/></svg> Hands-Free Audio Drill</div>
+        <div class="modal-title" id="audioDrillModalTitle"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-headphone"/></svg> Hands-Free Audio Drill</div>
         <button class="bookmark-ribbon-btn" data-close="audioDrillModal" style="font-size:1.1rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-close"/></svg></button>
       </div>
       <p style="font-size:0.82rem; color:var(--text-muted); line-height:1.45; margin-bottom:0.75rem;">
@@ -1193,6 +1211,10 @@
   </aside>
 
   <!-- APPLICATION LOGIC -->
-  <script src="app.js"></script>
+  <!-- Pure text helpers live in an ES module so they can be imported and tested directly. This must
+       load before the classic scripts that delegate to it (app.js, pdf-extract consumers). -->
+  <script type="module" src="lib/text-utils.js" onerror="window.__textUtilsFailed = true"></script>
+  <script type="module" src="lib/sync-plan.js"></script>
+  <script src="app.js" defer></script>
 </body>
 </html>

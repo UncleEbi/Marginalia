@@ -9,19 +9,18 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { extractFunction } from './helpers/extract-function.mjs';
+import * as SyncPlan from '../public/lib/sync-plan.js';
 
-const rowRemoteTime = extractFunction('rowRemoteTime');
-const recordTime = extractFunction('recordTime');
-const sameSyncFields = extractFunction('sameSyncFields');
-const annotationFromCloudRow = extractFunction('annotationFromCloudRow');
-const annotationKey = extractFunction('annotationKey');
+// The pure planning/key/row-mapping helpers now live in public/lib/sync-plan.js and are imported
+// directly. pushSyncRows, pullAllRows and annotationCloudRow stay in app.js (they touch Supabase or
+// live with other rows), so they are still extracted.
+const { rowRemoteTime, recordTime, sameSyncFields, annotationFromCloudRow, annotationKey,
+  annotationConflictCopy, compareDuplicateAnnotations, syncableRows, planSync,
+  hasSameConflictCopy } = SyncPlan;
+
+globalThis.SyncPlan = SyncPlan;
 const annotationCloudRow = extractFunction('annotationCloudRow');
-const annotationConflictCopy = extractFunction('annotationConflictCopy');
-const compareDuplicateAnnotations = extractFunction('compareDuplicateAnnotations');
 const collapseDuplicateAnnotations = extractFunction('collapseDuplicateAnnotations');
-const syncableRows = extractFunction('syncableRows');
-const planSync = extractFunction('planSync');
-const hasSameConflictCopy = extractFunction('hasSameConflictCopy');
 const pushSyncRows = extractFunction('pushSyncRows');
 const pullAllRows = extractFunction('pullAllRows');
 

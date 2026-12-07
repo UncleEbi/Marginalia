@@ -9,6 +9,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import * as textUtils from '../public/lib/text-utils.js';
+import * as syncPlan from '../public/lib/sync-plan.js';
 
 const htmlPath = fileURLToPath(new URL('../public/index.html', import.meta.url));
 const appPath = fileURLToPath(new URL('../public/app.js', import.meta.url));
@@ -28,6 +30,11 @@ function setupTestDom() {
     url: 'https://marginalia-rme.vercel.app/'
   });
   openDoms.push(dom);
+
+  // app.js delegates its text helpers to the lib/text-utils.js module, which the browser loads as a
+  // deferred module before app.js. jsdom does not run module scripts here, so expose it directly.
+  dom.window.MarginaliaText = textUtils;
+  dom.window.SyncPlan = syncPlan;
 
   dom.window.matchMedia = () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} });
   dom.window.speechSynthesis = {

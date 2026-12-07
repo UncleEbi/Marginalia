@@ -9,6 +9,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import * as textUtils from '../public/lib/text-utils.js';
+import * as syncPlan from '../public/lib/sync-plan.js';
 
 const html = readFileSync(fileURLToPath(new URL('../public/index.html', import.meta.url)), 'utf8');
 const appJs = readFileSync(fileURLToPath(new URL('../public/app.js', import.meta.url)), 'utf8');
@@ -21,6 +23,10 @@ const iso = (ms) => new Date(ms).toISOString();
 function setupDom() {
   const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'https://marginalia-rme.vercel.app/' });
   openDoms.push(dom);
+  // app.js delegates to the ES modules the page loads before it; jsdom does not run module scripts,
+  // so expose them directly.
+  dom.window.MarginaliaText = textUtils;
+  dom.window.SyncPlan = syncPlan;
   dom.window.matchMedia = () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} });
   dom.window.speechSynthesis = { getVoices: () => [], speak: () => {}, cancel: () => {}, pause: () => {}, resume: () => {}, addEventListener: () => {} };
   dom.window.SpeechSynthesisUtterance = function (text) { this.text = text; };

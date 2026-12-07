@@ -8,7 +8,7 @@
  * Safely creates an independent copy of an ArrayBuffer or TypedArray
  * so PDF.js workers cannot detach or zero out the caller's memory.
  */
-function clonePdfData(data) {
+export function clonePdfData(data) {
   if (data instanceof ArrayBuffer) {
     return data.slice(0);
   }

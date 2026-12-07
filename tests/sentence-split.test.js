@@ -1,22 +1,16 @@
-// Tests for splitIntoSentences in public/app.js — the step that turns extracted PDF page text into
-// the sentences the reader narrates. The function is pulled straight out of the shipped file
-// (public/app.js is a classic DOM script and cannot be imported directly).
+// Tests for splitIntoSentences — the step that turns extracted PDF page text into the sentences the
+// reader narrates. It now lives in public/lib/text-utils.js and is imported directly; the PDF
+// branch of app.js still calls window.extractPdfTexts, which this suite checks.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 
-import { extractFunction, appSource } from './helpers/extract-function.mjs';
+import { appSource } from './helpers/extract-function.mjs';
 import { extractPdfTexts } from '../public/pdf-extract.js';
+import { splitIntoSentences } from '../public/lib/text-utils.js';
 import { makePdf } from './helpers/make-pdf.mjs';
-
-// splitIntoSentences repairs cp1252-mislabeled UTF-8 through these two helpers
-for (const name of ['cleanMojibake', 'repairMojibake']) {
-  globalThis[name] = extractFunction(name);
-}
-
-const splitIntoSentences = extractFunction('splitIntoSentences');
 
 test('splits a paragraph into sentences', () => {
   assert.deepEqual(

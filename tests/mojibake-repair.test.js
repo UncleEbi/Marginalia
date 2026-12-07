@@ -1,18 +1,18 @@
-// Tests for cleanMojibake/repairMojibake and the UTF-8 decoding path in public/app.js.
+// Tests for cleanMojibake/repairMojibake and the UTF-8 decoding path.
 // A UTF-8 EPUB whose smart quotes, dashes or accents were misread as windows-1252 used to reach the
-// reader as "Itâ€™s" and "cafÃ©". These helpers undo that at ingestion. The functions are pulled
-// straight out of the shipped file, like the other suites do.
+// reader as "Itâ€™s" and "cafÃ©". These helpers undo that at ingestion. They now live in
+// public/lib/text-utils.js as a real module, so this suite imports them directly instead of scraping
+// function bodies out of the classic app.js.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { extractFunction } from './helpers/extract-function.mjs';
-
-for (const name of ['cleanMojibake', 'repairMojibake', 'decodeTextRobustly']) {
-  globalThis[name] = extractFunction(name);
-}
-
-const splitIntoSentences = extractFunction('splitIntoSentences');
+import {
+  cleanMojibake,
+  repairMojibake,
+  decodeTextRobustly,
+  splitIntoSentences
+} from '../public/lib/text-utils.js';
 
 test('repairs smart quotes and dashes from a windows-1252 misdecode', () => {
   assert.deepEqual(splitIntoSentences('Itâ€™s a â€œtestâ€\u009D sentence.'), ['It’s a “test” sentence.']);

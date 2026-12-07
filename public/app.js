@@ -95,6 +95,74 @@ document.querySelectorAll('.modal-overlay').forEach(modal => {
   });
 });
 
+// --- MODAL FOCUS CONTAINMENT ---
+// Modal overlays are opened from ~18 call sites, each toggling its own display. Instead of threading
+// a focus manager through every one, a single observer watches the overlays: when one becomes visible
+// it records the trigger, moves focus inside the dialog and keeps Tab within it; when it hides it
+// restores focus to the trigger. Escape closes the topmost open dialog. The dialogs already carry
+// role="dialog" aria-modal="true" so screen readers treat the rest of the page as inert.
+const modalFocusStack = [];
+let lastFocusedBeforeModal = null;
+const MODAL_FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+
+function modalFocusables(modal) {
+  return Array.from(modal.querySelectorAll(MODAL_FOCUSABLE))
+    .filter((el) => el.getClientRects().length > 0 || el.offsetParent !== null);
+}
+
+function onModalShown(modal) {
+  lastFocusedBeforeModal = document.activeElement;
+  const card = modal.querySelector('.modal-card');
+  const focusables = modalFocusables(modal);
+  // Prefer the first real control over the close (X) button, so a form lands on its first field.
+  const target = focusables.find((el) => !el.closest('[data-close]')) || focusables[0] || card;
+  if (!target) return;
+  if (target === card && !card.hasAttribute('tabindex')) card.setAttribute('tabindex', '-1');
+  try { target.focus({ preventScroll: true }); } catch { try { target.focus(); } catch {} }
+}
+
+const modalObserver = new MutationObserver((records) => {
+  for (const record of records) {
+    const modal = record.target;
+    const shown = modal.style.display !== 'none' && modal.style.display !== '';
+    const index = modalFocusStack.indexOf(modal);
+    if (shown && index === -1) {
+      modalFocusStack.push(modal);
+      onModalShown(modal);
+    } else if (!shown && index !== -1) {
+      modalFocusStack.splice(index, 1);
+      if (modalFocusStack.length === 0 && lastFocusedBeforeModal && document.contains(lastFocusedBeforeModal)) {
+        try { lastFocusedBeforeModal.focus({ preventScroll: true }); } catch {}
+      }
+    }
+  }
+});
+document.querySelectorAll('.modal-overlay').forEach((modal) => {
+  modalObserver.observe(modal, { attributes: true, attributeFilter: ['style', 'class'] });
+});
+
+document.addEventListener('keydown', (e) => {
+  const topModal = modalFocusStack[modalFocusStack.length - 1];
+  if (!topModal) return;
+  if (e.key === 'Escape') {
+    topModal.style.display = 'none';
+    return;
+  }
+  if (e.key !== 'Tab') return;
+  // Keep keyboard focus inside the dialog instead of tabbing into the page behind it.
+  const items = modalFocusables(topModal);
+  if (items.length === 0) { e.preventDefault(); return; }
+  const first = items[0];
+  const last = items[items.length - 1];
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
+});
+
 // --- VOICE PILL (opens Settings) ---
 const controlsToggleBar = document.getElementById('controlsToggleBar');
 const activeVoiceBadge = document.getElementById('activeVoiceBadge');
@@ -105,7 +173,7 @@ controlsToggleBar.addEventListener('click', () => openOptionsModal());
 
 // --- INDEXEDDB STORAGE ---
 const DB_NAME = "MarginaliaBookDB";
-const DB_VERSION = 5;
+const DB_VERSION = 6;
 let dbInstance = null;
 
 // Which account owns the notes, bookmarks and words stored in this browser. Empty means "signed
@@ -129,6 +197,48 @@ function setSyncOwner(userId) {
 
 function recordOwnerId(record) {
   return record && record.ownerId ? record.ownerId : '';
+}
+
+// --- BYOK KEY STORE ---
+// Bring-your-own API keys are user secrets. They are kept in IndexedDB, not localStorage, and mirrored
+// in memory for the synchronous call sites that need them (there are ~10). idbGet/idbPut are the
+// project's existing read/write helpers.
+const byokCache = { openai: null, eleven: null };
+const BYOK_STORE = 'byok_keys';
+
+async function readByokRecord(name) {
+  const row = await withIdbStore(BYOK_STORE, 'readonly', (store, _tx, resolve) => {
+    const req = store.get(name);
+    req.onsuccess = () => resolve(req.result || null);
+    req.onerror = () => resolve(null);
+  }, null);
+  return row && typeof row.value === 'string' ? row.value : null;
+}
+
+async function loadByokKeys() {
+  try {
+    byokCache.openai = await readByokRecord('openai');
+    byokCache.eleven = await readByokRecord('eleven');
+  } catch { /* IndexedDB unavailable: keys simply stay unset for this session */ }
+  return byokCache;
+}
+
+function getByokKey(which) {
+  return byokCache[which] || '';
+}
+
+function hasAnyByokKey() {
+  return Boolean(byokCache.openai || byokCache.eleven);
+}
+
+async function saveByokKeys(openAiKey, elevenKey) {
+  byokCache.openai = openAiKey || null;
+  byokCache.eleven = elevenKey || null;
+  await withIdbStore(BYOK_STORE, 'readwrite', (store, _tx, resolve) => {
+    store.put({ name: 'openai', value: openAiKey || '' });
+    store.put({ name: 'eleven', value: elevenKey || '' });
+    resolve(true);
+  }, false);
 }
 
 
@@ -157,6 +267,10 @@ function initIndexedDB() {
         }
         if (!db.objectStoreNames.contains("pdf_binaries")) {
           db.createObjectStore("pdf_binaries", { keyPath: "title" });
+        }
+        // v6: BYOK API keys live here, not in localStorage (see loadByokKeys/saveByokKeys).
+        if (!db.objectStoreNames.contains("byok_keys")) {
+          db.createObjectStore("byok_keys", { keyPath: "name" });
         }
         // v3 and older kept the raw PDF inside the book record, so opening My Shelf cloned every
         // multi-megabyte file. Move the binaries out once, during the upgrade.
@@ -1823,30 +1937,19 @@ const syncHealth = {
   lastSyncAt: 0
 };
 
-function rowRemoteTime(row) {
-  const at = Date.parse((row && (row.updated_at || row.created_at)) || '');
-  return Number.isFinite(at) ? at : 0;
-}
+
+// Sync planning lives in lib/sync-plan.js (loaded before app.js); these wrappers keep the existing call
+// sites and the browser global scope working.
+function rowRemoteTime(row) { return SyncPlan.rowRemoteTime(row); }
 
 // The local clock of a record: an edit and a deletion are both "a change at this time".
-function recordTime(entry) {
-  return Math.max(Number(entry && entry.updatedAt) || 0, Number(entry && entry.deletedAt) || 0);
-}
+function recordTime(entry) { return SyncPlan.recordTime(entry); }
 
 // Same key plus same content means both devices already agree; a tombstone only agrees with another.
-function sameSyncFields(a, b, fields) {
-  const aDeleted = Boolean(a && a.deletedAt);
-  const bDeleted = Boolean(b && b.deletedAt);
-  if (aDeleted || bDeleted) return aDeleted === bDeleted;
-  return (Array.isArray(fields) ? fields : []).every(([name, fallback]) => (
-    (a[name] || fallback) === (b[name] || fallback)
-  ));
-}
+function sameSyncFields(a, b, fields) { return SyncPlan.sameSyncFields(a, b, fields); }
 
 // Conflict copies belong to one device; the account already holds the version that won.
-function syncableRows(list) {
-  return (Array.isArray(list) ? list : []).filter((row) => row && !row.conflictOf);
-}
+function syncableRows(list) { return SyncPlan.syncableRows(list); }
 
 function countDirtyRows(entity, list) {
   return syncableRows(list).filter((row) => (
@@ -1932,162 +2035,29 @@ async function pullAllRows(table, columns, userId) {
 
 // Pure: decides which side of each key is newer. Local tombstones travel up, remote tombstones remove
 // the local row, and a tie keeps the local copy so a device never silently discards its own edit.
-function planSync(entity, localList, remoteRows) {
-  const localByKey = new Map();
-  for (const row of syncableRows(localList)) {
-    const key = entity.key(row);
-    if (key) localByKey.set(key, row);
-  }
-  const remoteByKey = new Map();
-  for (const row of Array.isArray(remoteRows) ? remoteRows : []) {
-    const entry = entity.fromRow(row);
-    const key = entity.key(entry);
-    if (key) remoteByKey.set(key, entry);
-  }
-
-  const toLocal = [];
-  const toRemote = [];
-  const settled = [];
-  const conflicts = [];
-  const keys = new Set([...localByKey.keys(), ...remoteByKey.keys()]);
-  for (const key of keys) {
-    const local = localByKey.get(key);
-    const remote = remoteByKey.get(key);
-    if (!local) {
-      if (remote && !remote.deletedAt) toLocal.push({ remote });
-      continue;
-    }
-    if (!remote) {
-      toRemote.push(local);
-      continue;
-    }
-    if (sameSyncFields(local, remote, entity.fields)) {
-      // Both sides agree. The caller records the reconciliation (and drops an agreed tombstone).
-      settled.push({ id: local.id, at: remote.updatedAt, deleted: Boolean(local.deletedAt) });
-      continue;
-    }
-    const localTime = recordTime(local);
-    const remoteTime = remote.updatedAt;
-    const syncedAt = Number(local.lastSyncedAt) || 0;
-    if (localTime <= syncedAt && remoteTime <= syncedAt) continue;
-    if (localTime > syncedAt && remoteTime > syncedAt) {
-      conflicts.push({ key, local, remote });
-    }
-    if (remoteTime > localTime) {
-      if (remote.deletedAt) toLocal.push({ removeId: local.id });
-      else toLocal.push({ remote, localId: local.id });
-    } else {
-      toRemote.push(local);
-    }
-  }
-  return { toLocal, toRemote, settled, conflicts };
-}
+function planSync(entity, localList, remoteRows) { return SyncPlan.planSync(entity, localList, remoteRows); }
 
 // Pure: a sync that failed after the copy was kept sees the same conflict again next time, so one
 // copy per lost version is enough.
-function hasSameConflictCopy(existingCopies, copy, fields) {
-  if (!copy || !copy.conflictOf) return false;
-  return (Array.isArray(existingCopies) ? existingCopies : []).some((existing) => (
-    existing && existing.conflictOf === copy.conflictOf && sameSyncFields(existing, copy, fields)
-  ));
-}
+function hasSameConflictCopy(existingCopies, copy, fields) { return SyncPlan.hasSameConflictCopy(existingCopies, copy, fields); }
 
-function annotationFromCloudRow(row) {
-  if (!row || typeof row.book_title !== 'string') return null;
-  const updatedAt = rowRemoteTime(row);
-  const deletedAt = Date.parse((row.deleted_at || '')) || 0;
-  const createdAt = Date.parse((row.created_at || '')) || updatedAt || Date.now();
-  return {
-    bookTitle: row.book_title,
-    page: Math.max(0, Math.floor(Number(row.page) || 0)),
-    sentenceIdx: Math.max(0, Math.floor(Number(row.sentence_idx) || 0)),
-    quoteText: row.text || '',
-    noteText: row.note_text || '',
-    color: row.color || 'amber',
-    createdAt,
-    updatedAt: updatedAt || Date.now(),
-    deletedAt,
-    lastSyncedAt: updatedAt || 0
-  };
-}
+function annotationFromCloudRow(row) { return SyncPlan.annotationFromCloudRow(row); }
 
 // A note is identified by where it sits in the book, never by its current content. `type` is derived
 // from whether noteText is empty, so keeping it in the key moved a row whenever a highlight gained or
 // lost its note: the upsert inserted the new identity and left the old row stranded on the account.
-function annotationKey(ann) {
-  if (!ann || typeof ann.bookTitle !== 'string') return '';
-  return [
-    ann.bookTitle,
-    Math.max(0, Math.floor(Number(ann.page) || 0)),
-    Math.max(0, Math.floor(Number(ann.sentenceIdx) || 0))
-  ].join('\u0000');
-}
+function annotationKey(ann) { return SyncPlan.annotationKey(ann); }
 
 // Pure: both devices edited a note since the last reconciliation, so the newer side wins. The side
 // that loses becomes a copy that stays on this device, so an edit is never dropped silently. A losing
 // deletion has no text to show and is not copied.
-function annotationConflictCopy(local, remote) {
-  if (!local || !remote) return null;
-  if (annotationKey(local) !== annotationKey(remote)) return null;
-  const localTime = recordTime(local);
-  const remoteTime = Math.max(Number(remote.updatedAt) || 0, Number(remote.deletedAt) || 0);
-  if (!localTime || !remoteTime) return null;
-  const remoteWins = remoteTime > localTime;
-  const kept = remoteWins ? local : remote;
-  if (kept.deletedAt) return null;
-  const now = Date.now();
-  return {
-    bookTitle: kept.bookTitle,
-    page: Math.max(0, Math.floor(Number(kept.page) || 0)),
-    sentenceIdx: Math.max(0, Math.floor(Number(kept.sentenceIdx) || 0)),
-    quoteText: kept.quoteText || '',
-    noteText: kept.noteText || '',
-    color: kept.color || 'amber',
-    createdAt: Number(kept.createdAt) || now,
-    updatedAt: now,
-    deletedAt: 0,
-    lastSyncedAt: now,
-    conflictOf: annotationKey(local),
-    conflictFrom: remoteWins ? 'device' : 'account',
-    conflictAt: now
-  };
-}
+function annotationConflictCopy(local, remote) { return SyncPlan.annotationConflictCopy(local, remote); }
 
-function vocabularyFromCloudRow(row) {
-  if (!row || typeof row.word !== 'string' || !row.word.trim()) return null;
-  const updatedAt = rowRemoteTime(row);
-  const deletedAt = Date.parse((row.deleted_at || '')) || 0;
-  const createdAt = Date.parse((row.created_at || '')) || updatedAt || Date.now();
-  return {
-    word: row.word.trim().toLowerCase(),
-    partOfSpeech: row.part_of_speech || '',
-    definition: row.definition || '',
-    bookTitle: row.book_title || '',
-    context: row.context || '',
-    createdAt,
-    updatedAt: updatedAt || Date.now(),
-    deletedAt,
-    lastSyncedAt: updatedAt || 0
-  };
-}
+function vocabularyFromCloudRow(row) { return SyncPlan.vocabularyFromCloudRow(row); }
 
-function vocabularyKey(entry) {
-  return entry && typeof entry.word === 'string' ? entry.word.trim().toLowerCase() : '';
-}
+function vocabularyKey(entry) { return SyncPlan.vocabularyKey(entry); }
 
-function vocabularyCloudRow(entry, userId) {
-  return {
-    user_id: userId,
-    word: vocabularyKey(entry),
-    part_of_speech: entry.partOfSpeech || '',
-    definition: entry.definition || '',
-    book_title: entry.bookTitle || '',
-    context: entry.context || '',
-    created_at: new Date(Number(entry.createdAt) || Date.now()).toISOString(),
-    updated_at: new Date(Number(entry.updatedAt) || Date.now()).toISOString(),
-    deleted_at: entry.deletedAt ? new Date(entry.deletedAt).toISOString() : null
-  };
-}
+function vocabularyCloudRow(entry, userId) { return SyncPlan.vocabularyCloudRow(entry, userId); }
 
 async function saveVocabularyFromCloud(entry) {
   return withIdbStore('vocabulary', 'readwrite', (store, _tx, resolve) => {
@@ -2130,13 +2100,7 @@ async function purgeVocabularyFromDB(id) {
 // replaced it. Identity is the location now, so keep the row that carries the note (live beats
 // deleted, then a note with text, then the newest) and drop the other locally. Without this the
 // discarded row would stay dirty forever and never be pushed or settled.
-function compareDuplicateAnnotations(a, b) {
-  const live = (row) => (row && row.deletedAt ? 0 : 1);
-  if (live(a) !== live(b)) return live(b) - live(a);
-  const noted = (row) => (row && row.noteText ? 1 : 0);
-  if (noted(a) !== noted(b)) return noted(b) - noted(a);
-  return (Number(b && b.updatedAt) || 0) - (Number(a && a.updatedAt) || 0);
-}
+function compareDuplicateAnnotations(a, b) { return SyncPlan.compareDuplicateAnnotations(a, b); }
 
 async function collapseDuplicateAnnotations(stored) {
   const groups = new Map();
@@ -3556,7 +3520,7 @@ async function askCompanion(mode = 'simplify', customQuestion = '') {
     companionResponses.scrollTop = companionResponses.scrollHeight;
 
     try {
-      const customOpenAi = localStorage.getItem('marginalia_byok_openai') || '';
+      const customOpenAi = getByokKey('openai');
       const token = await getFreshAuthToken();
 
       const headers = { 'Content-Type': 'application/json' };
@@ -3682,7 +3646,7 @@ sideDrawer.addEventListener('click', (e) => {
 })();
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && isDrawerOpen()) closeDrawer();
+  if (e.key === 'Escape' && isDrawerOpen() && !modalFocusStack.length) closeDrawer();
 });
 function handleViewportOrientationChange() {
   if (isDrawerOpen()) closeDrawer();
@@ -4489,7 +4453,9 @@ async function checkSharedStudyPack() {
 
     currentDocName = String(pack.doc_title || 'Shared Study Pack').slice(0, 300);
     bookPages = payload.pages;
-    totalSentences = bookPages.reduce((acc, p) => acc + (Array.isArray(p) ? p.length : 0), 0);
+    // Declared for the local initialisation, so it is not an accidental global.
+    const totalSentences = bookPages.reduce((acc, p) => acc + (Array.isArray(p) ? p.length : 0), 0);
+    void totalSentences; // kept for parity with the reader's page-count bookkeeping
     currentPage = 0;
     currentSentenceIdx = 0;
 
@@ -4535,7 +4501,7 @@ async function checkSharedStudyPack() {
 
     if (studyPackSaveBtn) {
       studyPackSaveBtn.addEventListener('click', async () => {
-        await saveBookToDB(currentDocName, bookPages);
+        await saveBookToShelf(currentDocName, bookPages, bookChapters);
         studyPackSaveBtn.textContent = '✓ Saved in Library';
         studyPackSaveBtn.disabled = true;
         showToast('✓ Saved to your Marginalia library!');
@@ -4676,9 +4642,7 @@ async function collectDrillCards(source) {
     }
 
     let marks = [];
-    if (typeof bookmarks !== 'undefined' && Array.isArray(bookmarks)) {
-      marks = bookmarks;
-    } else if (typeof getBookmarksFromDB === 'function') {
+    if (typeof getBookmarksFromDB === 'function') {
       const allMarks = await getBookmarksFromDB();
       marks = (allMarks || []).filter(b => !b.bookTitle || b.bookTitle === currentDocName);
     }
@@ -5171,8 +5135,8 @@ function openOptionsModal() {
   if (skipCodeTablesSelect) skipCodeTablesSelect.value = localStorage.getItem('marginalia_skip_code_tables') || 'off';
   renderPronunciationDictUI();
   karaokeCalibrationContainer.style.display = highlightMode === 'word' ? 'block' : 'none';
-  customOpenAiKeyInput.value = localStorage.getItem('marginalia_byok_openai') || '';
-  customElevenKeyInput.value = localStorage.getItem('marginalia_byok_eleven') || '';
+  customOpenAiKeyInput.value = getByokKey('openai');
+  customElevenKeyInput.value = getByokKey('eleven');
   karaokeCalibrationSlider.value = userManualCalibration;
   updateSyncCalibrationLabel(userManualCalibration);
   optionsModal.style.display = 'flex';
@@ -5300,8 +5264,7 @@ saveOptionsBtn.addEventListener('click', () => {
   localStorage.setItem('marginalia_font_size', selectedSize);
   localStorage.setItem('marginalia_theme', selectedTheme);
   localStorage.setItem('marginalia_highlight_mode', selectedHighlight);
-  localStorage.setItem('marginalia_byok_openai', openAiKey);
-  localStorage.setItem('marginalia_byok_eleven', elevenKey);
+  saveByokKeys(openAiKey, elevenKey);
   localStorage.setItem('marginalia_sync_calibration', calib);
 
   const nextBionic = bionicModeSelect ? bionicModeSelect.value : bionicMode;
@@ -5430,7 +5393,7 @@ async function openProfileModal() {
     profileNeuralProgress.style.width = '0%';
     profileSummaryCount.textContent = '—';
     profileRefillNote.style.display = 'none';
-    const keys = Boolean(localStorage.getItem('marginalia_byok_openai') || localStorage.getItem('marginalia_byok_eleven'));
+    const keys = hasAnyByokKey();
     profileByokStatus.textContent = keys ? 'Active (Keys Configured)' : 'None Added';
     profileModal.style.display = 'flex';
     return;
@@ -5489,7 +5452,7 @@ async function openProfileModal() {
     }
   }
 
-  const hasByok = Boolean(localStorage.getItem('marginalia_byok_openai') || localStorage.getItem('marginalia_byok_eleven'));
+  const hasByok = hasAnyByokKey();
   if (hasByok) {
     profileByokStatus.textContent = "Active (Keys Configured)";
     profileByokStatus.style.color = "var(--accent)";
@@ -5566,19 +5529,26 @@ function showAuthAlert(msg, type = "error") {
   }
 }
 
+// The session JWT is never stored here. supabase-js already persists and refreshes the session in
+// its own storage; copying the access token into a second localStorage key just widened the blast
+// radius of any script that could read it. Tokens now come only from the live session.
 async function getFreshAuthToken() {
-  const cachedToken = localStorage.getItem('marginalia_auth_token');
   if (supabaseClient) {
     try {
-      let { data: { session } } = await supabaseClient.auth.getSession();
-      if (session?.access_token) {
-        localStorage.setItem('marginalia_auth_token', session.access_token);
-        return session.access_token;
-      }
+      const { data: { session } } = await supabaseClient.auth.getSession();
+      if (session?.access_token) return session.access_token;
     } catch (e) { }
   }
-  return cachedToken || null;
+  return null;
 }
+
+// One-time cleanup for devices that still carry values written by earlier versions: the duplicated
+// session token and the two BYOK keys, which now live in IndexedDB (see readByokKey/saveByokKeys).
+try {
+  localStorage.removeItem('marginalia_auth_token');
+  localStorage.removeItem('marginalia_byok_openai');
+  localStorage.removeItem('marginalia_byok_eleven');
+} catch { }
 
 // The badge is an icon plus a label. Narrow phones hide the label in CSS and keep the icon, so the
 // account control still fits in the header next to Open / Search / Summary.
@@ -5590,7 +5560,7 @@ function setCreditBadge(icon, label) {
 }
 
 async function updateAuthBadge(explicitRemaining = null) {
-  const hasByok = Boolean(localStorage.getItem('marginalia_byok_openai') || localStorage.getItem('marginalia_byok_eleven'));
+  const hasByok = hasAnyByokKey();
 
   if (!supabaseClient) {
     if (hasByok) setCreditBadge('', 'BYOK Active');
@@ -5885,7 +5855,6 @@ async function submitAuth(action) {
       access_token: session.access_token,
       refresh_token: session.refresh_token || ''
     });
-    localStorage.setItem('marginalia_auth_token', session.access_token);
     if (session.user) localStorage.setItem('marginalia_auth_user', JSON.stringify(session.user));
 
     // Signing in is the moment another device's reading positions, notes and words become relevant.
@@ -6089,7 +6058,7 @@ function getActiveChapterText() {
 
 summarizeBtn.addEventListener('click', async () => {
   if (originalBookPages) { showToast("Return to the book first (← Book) to summarize it again."); return; }
-  const customOpenAi = localStorage.getItem('marginalia_byok_openai') || '';
+  const customOpenAi = getByokKey('openai');
   let notice = "Free offline summary: no key or account needed";
   if (customOpenAi) {
     notice = "Using your OpenAI key (AI summary)";
@@ -6121,7 +6090,7 @@ async function triggerSummarize(mode) {
   summaryModal.style.display = 'none';
   stopAudio();
 
-  const customOpenAi = localStorage.getItem('marginalia_byok_openai') || '';
+  const customOpenAi = getByokKey('openai');
   const flatten = (items) => items.map(it => typeof it === 'string' ? it : (it?.caption || '')).join(' ');
   const text = mode === 'chapter' ? getActiveChapterText() : flatten(bookPages.flat());
   if (!text.trim()) { alert("No text to summarize."); return; }
@@ -7634,8 +7603,13 @@ function encodeWasmPcmToBlobUrl(rawFloatSamples, sampleRate) {
   let srcUrl = '';
   if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
     srcUrl = URL.createObjectURL(new Blob([buffer], { type: 'audio/wav' }));
-  } else if (typeof Buffer !== 'undefined') {
-    srcUrl = 'data:audio/wav;base64,' + Buffer.from(buffer).toString('base64');
+  } else {
+    // No Blob URLs (very old or restricted WebViews): encode the WAV inline. This used to reach for
+    // Node's Buffer, which does not exist in a browser; read the bytes with Uint8Array instead.
+    const bytes = new Uint8Array(buffer);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
+    srcUrl = 'data:audio/wav;base64,' + btoa(binary);
   }
   if (srcUrl && typeof synthPcmCache !== 'undefined') {
     try { synthPcmCache.set(srcUrl, { pcmData, sampleRate }); } catch (e) {}
@@ -7827,8 +7801,8 @@ async function getNeuralAudioSrc(text) {
   }
 
   const job = (async () => {
-    const customOpenAi = localStorage.getItem('marginalia_byok_openai') || '';
-    const customEleven = localStorage.getItem('marginalia_byok_eleven') || '';
+    const customOpenAi = getByokKey('openai');
+    const customEleven = getByokKey('eleven');
     const token = await getFreshAuthToken();
 
     // Ask for the raw mp3: about a third smaller than base64 JSON and no decoding step
@@ -7905,12 +7879,16 @@ async function canExportAudio() {
   // Studio synthesizes entirely on this device, so exporting its audio costs no provider credits
   // and is not a paid action.
   if (activeEngine === 'wasm') return true;
-  const customOpenAi = localStorage.getItem('marginalia_byok_openai') || '';
-  const customEleven = localStorage.getItem('marginalia_byok_eleven') || '';
+  const customOpenAi = getByokKey('openai');
+  const customEleven = getByokKey('eleven');
   if (customOpenAi || customEleven) return true;
 
   if (typeof supabaseClient === 'undefined' || !supabaseClient) return false;
-  const session = await getSessionSafe();
+  let session = null;
+  try {
+    const { data } = await supabaseClient.auth.getSession();
+    session = data?.session || null;
+  } catch { return false; }
   if (!session || !session.user) return false;
 
   const { data: profile } = await supabaseClient
@@ -8328,8 +8306,8 @@ async function speakServerless(text, opts = {}) {
     if (!audioSrc) {
       // Cloud TTS requires authentication or BYOK credentials; on-device wasm speech runs completely offline
       if (activeEngine !== 'wasm') {
-        const customOpenAi = localStorage.getItem('marginalia_byok_openai') || '';
-        const customEleven = localStorage.getItem('marginalia_byok_eleven') || '';
+        const customOpenAi = getByokKey('openai');
+        const customEleven = getByokKey('eleven');
         const token = await getFreshAuthToken();
 
         if (!token && !customOpenAi && !customEleven) {
@@ -9162,10 +9140,9 @@ searchInput.addEventListener('keydown', (e) => {
 });
 
 // Esc closes the new modals; "/" opens search (like a desktop reader) when not typing
+// (Modal Escape is handled by the modal focus manager above, which also restores focus.)
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
-    if (searchModal.style.display === 'flex') closeModalById('searchModal');
-    else if (sleepTimerModal.style.display === 'flex') closeModalById('sleepTimerModal');
     return;
   }
   if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey &&
@@ -9363,7 +9340,7 @@ document.querySelectorAll('.engine-tab').forEach(tab => {
 // --- AI VISION: EXPLAIN DIAGRAM ---
 async function explainDiagram(imgSrc, captionText = "") {
   stopAudio();
-  const customOpenAi = localStorage.getItem('marginalia_byok_openai') || '';
+  const customOpenAi = getByokKey('openai');
   const token = await getFreshAuthToken();
 
   if (!token && !customOpenAi) {
@@ -9807,7 +9784,7 @@ async function ocrScannedPdf(lib, uint8) {
     throw new Error("This PDF has no digital text (it looks like a flat image scan) and the page renderer did not load. Check your connection and try again.");
   }
 
-  const customOpenAi = localStorage.getItem('marginalia_byok_openai') || '';
+  const customOpenAi = getByokKey('openai');
   const token = await getFreshAuthToken();
   if (!token && !customOpenAi) {
     throw new Error("This PDF is a flat image scan, so AI is needed to read it. Sign in, or add your OpenAI key in Options, then try again.");
@@ -9983,44 +9960,14 @@ async function processUploadedDocumentFreemium(file) {
 }
 
 function splitIntoSentences(text) {
-  if (!text || !text.trim()) return [];
-
-  // Undo UTF-8 text that was decoded as windows-1252/latin1 before it is stored per sentence
-  text = repairMojibake(text);
-
-  // --- Clean raw HTML/XML entities here before splitting ---
-  text = text
-    .replace(/&apos;/g, "'")
-    .replace(/&#39;/g, "'")
-    .replace(/&quot;/g, '"')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&');
-
-  if (typeof Intl !== 'undefined' && Intl.Segmenter) {
-    try {
-      const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
-      const segments = Array.from(segmenter.segment(text));
-      return segments.map(s => s.segment.replace(/\s+/g, ' ').trim()).filter(s => s.length > 0);
-    } catch (e) { }
-  }
-  const matches = text.match(/[^.!?]+[.!?]+["')\]]*\s*|[^.!?]+$/g) || [text];
-  return matches.map(s => s.replace(/\s+/g, ' ').trim()).filter(s => s.length > 0);
+  return MarginaliaText.splitIntoSentences(text);
 }
 
 // Decodes bytes explicitly as UTF-8, which is what EPUB, DOCX, HTML and text files are supposed to
 // be. Only bytes that are not valid UTF-8 fall back to latin1, and text that still looks like a
 // UTF-8 file mislabeled as windows-1252 is repaired here before the reader ever sees it.
 function decodeTextRobustly(uint8) {
-  let raw = new TextDecoder('utf-8').decode(uint8);
-  if (raw.includes('\uFFFD')) {
-    try {
-      const asLatin1 = new TextDecoder('latin1').decode(uint8);
-      // C1 control characters mean the bytes were binary noise, not latin1 text
-      if (!/[\u0080-\u009F]/.test(asLatin1)) raw = asLatin1;
-    } catch (e) { }
-  }
-  return repairMojibake(raw);
+  return MarginaliaText.decodeTextRobustly(uint8);
 }
 
 // --- MOJIBAKE REPAIR ---
@@ -10031,66 +9978,25 @@ function decodeTextRobustly(uint8) {
 // Replacement table for damage a byte round-trip cannot undo. Three-character sequences must come
 // first: a bare "â€" would otherwise swallow the prefix of "â€“" (en dash) and "â€”" (em dash).
 // Right quotes lose their third byte because 0x9D is undefined in cp1252, hence the bare "â€".
+
+// Delegates to the ES module in lib/text-utils.js (loaded before app.js). The module is the single
+// source of truth and is imported directly by the tests; this wrapper keeps the existing call sites
+// and the browser's global scope working.
 function cleanMojibake(text) {
-  if (!text || !/Ã|Â|â€/.test(text)) return text;
-  return text
-    .replace(/â€™/g, '’')
-    .replace(/â€˜/g, '‘')
-    .replace(/â€œ/g, '“')
-    .replace(/â€\u009D/g, '”')
-    .replace(/â€“/g, '–')
-    .replace(/â€”/g, '—')
-    .replace(/â€¦/g, '…')
-    .replace(/â€¢/g, '•')
-    .replace(/â€‹/g, '')
-    .replace(/â€/g, '”')
-    .replace(/\u00C2\u00A0/g, ' ')           // "Â" plus no-break space was one no-break space
-    .replace(/\u00C2(?=[\s.,;:!?)\]])/g, '') // stray "Â" in front of spacing or punctuation
-    .replace(/[\u0080-\u009F]/g, '');       // undefined cp1252 bytes, e.g. the lost 0x9D
+  return MarginaliaText.cleanMojibake(text);
 }
 
 // Rebuilds the bytes behind a wrong decode and reads them back as UTF-8, which repairs what a fixed
 // table cannot cover ("Ã©" -> "é", "Â£" -> "£"). Falls back to the table when the text mixes
 // encodings, so a genuine "Ã" or "Â" in the original is never destroyed.
 function repairMojibake(text) {
-  if (!text || !/Ã|Â|â€/.test(text)) return text;
-
-  const CP1252_TO_BYTE = {
-    '€': 0x80, '‚': 0x82, 'ƒ': 0x83, '„': 0x84, '…': 0x85, '†': 0x86, '‡': 0x87,
-    'ˆ': 0x88, '‰': 0x89, 'Š': 0x8A, '‹': 0x8B, 'Œ': 0x8C, 'Ž': 0x8E, '‘': 0x91,
-    '’': 0x92, '“': 0x93, '”': 0x94, '•': 0x95, '–': 0x96, '—': 0x97, '˜': 0x98,
-    '™': 0x99, 'š': 0x9A, '›': 0x9B, 'œ': 0x9C, 'ž': 0x9E, 'Ÿ': 0x9F
-  };
-
-  const bytes = new Uint8Array(text.length);
-  let length = 0;
-  for (const ch of text) {
-    const byte = CP1252_TO_BYTE[ch] !== undefined ? CP1252_TO_BYTE[ch] : ch.codePointAt(0);
-    if (byte > 0xFF) { length = -1; break; }
-    bytes[length++] = byte;
-  }
-
-  if (length > 0) {
-    try {
-      const decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, length));
-      if (!decoded.includes('\uFFFD') && !/Ã|Â|â€/.test(decoded)) return decoded;
-    } catch (e) { /* mixed encodings: use the replacement table instead */ }
-  }
-  return cleanMojibake(text);
+  return MarginaliaText.repairMojibake(text);
 }
 
 // Documents imported before this fix were saved with mojibake already in their sentences, so the
 // library repairs them again when one is reopened instead of asking the reader to re-import.
 function repairSavedPages(pages) {
-  if (!Array.isArray(pages)) return pages;
-  return pages.map(page => (Array.isArray(page) ? page.map(block => {
-    if (typeof block === 'string') return repairMojibake(block);
-    if (block && typeof block === 'object') {
-      if (typeof block.text === 'string') return { ...block, text: repairMojibake(block.text) };
-      if (typeof block.caption === 'string') return { ...block, caption: repairMojibake(block.caption) };
-    }
-    return block;
-  }) : page));
+  return MarginaliaText.repairSavedPages(pages);
 }
 
 function persistLoadedBook(signedIn, options = {}) {
@@ -10308,6 +10214,7 @@ setUiIcon(volumeToggleBtn, playbackVolume === 0 ? 'mute' : 'volume');
 audioElement.volume = playbackVolume;
 
 initIndexedDB()
+  .then(() => loadByokKeys().catch(() => {}))
   .then(() => refreshCurrentDocAnnotations().catch(() => {}))
   .catch(() => {})
   .finally(() => {

@@ -10,15 +10,14 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { extractFunction } from './helpers/extract-function.mjs';
+import * as SyncPlan from '../public/lib/sync-plan.js';
 
-const rowRemoteTime = extractFunction('rowRemoteTime');
-const recordTime = extractFunction('recordTime');
-const sameSyncFields = extractFunction('sameSyncFields');
-const vocabularyFromCloudRow = extractFunction('vocabularyFromCloudRow');
-const vocabularyKey = extractFunction('vocabularyKey');
-const vocabularyCloudRow = extractFunction('vocabularyCloudRow');
-const syncableRows = extractFunction('syncableRows');
-const planSync = extractFunction('planSync');
+// The pure planning/key/row-mapping helpers now live in public/lib/sync-plan.js and are imported
+// directly. pushSyncRows stays in app.js (it calls Supabase), so it is still extracted.
+const { rowRemoteTime, recordTime, sameSyncFields, vocabularyFromCloudRow, vocabularyKey,
+  vocabularyCloudRow, syncableRows, planSync } = SyncPlan;
+
+globalThis.SyncPlan = SyncPlan;
 const pushSyncRows = extractFunction('pushSyncRows');
 
 Object.assign(globalThis, {

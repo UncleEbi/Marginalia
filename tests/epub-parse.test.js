@@ -10,6 +10,8 @@ import { JSDOM } from 'jsdom';
 import JSZip from 'jszip';
 
 import { extractFunction, appSource } from './helpers/extract-function.mjs';
+import { installTextUtils } from './helpers/text-utils.mjs';
+installTextUtils();
 
 const dom = new JSDOM('');
 globalThis.DOMParser = dom.window.DOMParser;

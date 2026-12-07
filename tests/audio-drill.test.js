@@ -136,8 +136,8 @@ test('collectDrillCards builds questions and answers from vocabulary and notes',
   const context = {
     currentDocName: 'Biology 101',
     getVocabFromDB: async () => mockVocab,
-    currentDocAnnotations: mockAnnotations,
-    bookmarks: mockBookmarks
+    getBookmarksFromDB: async () => mockBookmarks,
+    currentDocAnnotations: mockAnnotations
   };
 
   const collectCode = app.slice(

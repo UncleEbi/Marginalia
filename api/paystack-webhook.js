@@ -390,7 +390,8 @@ export default async function handler(req, res) {
     });
 
     if (result.applied && !result.alreadyProcessed) {
-      console.log(`Paystack: ${decision.planId} / ${plan.tier} (${decision.durationDays}d) granted to ${decision.userId} until ${result.expiresAt} (ref ${decision.reference}).`);
+      const planId = decision.planId;
+      console.log(`Paystack: ${planId} (${decision.durationDays}d) granted to ${decision.userId} until ${result.expiresAt} (ref ${decision.reference}).`);
     }
     return res.status(200).send(result.alreadyProcessed ? 'Already processed' : 'Webhook processed');
   } catch (err) {

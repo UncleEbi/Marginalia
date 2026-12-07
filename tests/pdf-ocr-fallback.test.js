@@ -143,7 +143,7 @@ function harness({ images = ['data:image/jpeg;base64,AAA', 'data:image/jpeg;base
     preloadStatus: status,
     MAX_IMAGE_BASE64_CHARS: 2 * 1024 * 1024,
     getFreshAuthToken: async () => token,
-    localStorage: { getItem: (k) => (k === 'marginalia_byok_openai' ? byok : null) },
+    getByokKey: (which) => (which === 'openai' ? byok : ''),
     window: { renderPdfPages: async (lib, data, onPage, opts = {}) => {
       // A shrink retry asks for one page at a smaller size: answer from `shrunken`.
       if (opts.onlyPage) {
