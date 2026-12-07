@@ -13,6 +13,8 @@ jobs:
 
       # Must match Vercel's project Node version and jsdom 30's floor (^22.22.2 || ^24.15 || >=26).
       # Node 20 cannot load jsdom 30 or linkedom here (ERR_REQUIRE_ESM), so 20 fails the suite.
+      # Keep this equal to engines#node in package.json: a range like ">=22" makes Vercel pick
+      # the newest major (26.x) and overrides the project setting.
       - uses: actions/setup-node@v4
         with:
           node-version: 24
