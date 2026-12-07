@@ -11,9 +11,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Must match Vercel's project Node version and jsdom 30's floor (^22.22.2 || ^24.15 || >=26).
+      # Node 20 cannot load jsdom 30 or linkedom here (ERR_REQUIRE_ESM), so 20 fails the suite.
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
 
       - name: Install dependencies
@@ -26,7 +28,9 @@ jobs:
         run: npm run build
 
       - name: Test
-        run: npm test -- --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=test-results/junit.xml
+        run: |
+          mkdir -p test-results
+          npm test -- --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=test-results/junit.xml
 
       - name: Upload test report
         if: always()
