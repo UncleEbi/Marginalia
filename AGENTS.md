@@ -8,7 +8,9 @@ functions in `api/`, Supabase for auth/db/billing). Tests: `npm test` (424+, nod
   This is the preview command. Serverless `/api/*` routes are NOT served locally (they 404).
 - `npm run lint` — ESLint flat config; enforce `no-undef`/`no-dupe-*`, ignore style noise.
 - `npm run build` — `node --check` on every shipped script (syntax gate; there is no bundler).
-- `npm test` — node:test. CI (`.github/workflows/ci.yml`) runs lint → build → test on Node 20.
+- `npm test` — node:test. CI (`.github/workflows/ci.yml`) runs lint → build → test on Node 24
+  (`.nvmrc`, `engines >=22.22.2`). Do not lower it: jsdom 30 needs ^22.22.2, and on Node 20 jsdom and
+  linkedom both throw `ERR_REQUIRE_ESM`, failing six suites.
 
 ## Security invariants (do not regress)
 - Session JWT is never mirrored to `localStorage`; it comes from the live supabase-js session
