@@ -82,6 +82,10 @@ export const TIERS = {
     user: { limit: 20, windowSeconds: 60 },
     ip: { limit: 40, windowSeconds: 60 },
     byok: { limit: 40, windowSeconds: 60 }
+  },
+  // Anonymous, privacy-safe client error reports: a flood ceiling only.
+  error_report: {
+    ip: { limit: 20, windowSeconds: 60 * 60 }
   }
 };
 
