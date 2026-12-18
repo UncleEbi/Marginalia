@@ -136,6 +136,29 @@ test('the endpoint refuses what it cannot trust', async () => {
   assert.equal(capture.code, 503);
 });
 
+test('the endpoint requires authentication when configured', async () => {
+  const res = (capture) => ({
+    setHeader: () => {},
+    status(code) { capture.code = code; return this; },
+    json(body) { capture.body = body; },
+    end: () => {}
+  });
+  process.env.SUPABASE_URL = 'https://example.supabase.co';
+  process.env.SUPABASE_ANON_KEY = 'anon-key';
+  try {
+    let capture = {};
+    await referralHandler({ method: 'GET', headers: {}, query: {} }, res(capture));
+    assert.equal(capture.code, 401, 'GET without a bearer token is rejected');
+
+    capture = {};
+    await referralHandler({ method: 'POST', headers: {}, body: {} }, res(capture));
+    assert.equal(capture.code, 401, 'POST without a bearer token is rejected');
+  } finally {
+    delete process.env.SUPABASE_URL;
+    delete process.env.SUPABASE_ANON_KEY;
+  }
+});
+
 test('the browser never touches the ledger directly', () => {
   const app = fs.readFileSync('public/app.js', 'utf8');
   assert.doesNotMatch(app, /from\('referrals'\)/, 'the client goes through /api/referral');

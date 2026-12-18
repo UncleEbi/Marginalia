@@ -162,6 +162,13 @@ test('profileRefillBalance and profileRefillBalanceTopup exist in index.html', (
   assert.ok(html.includes('id="profileRefillBalanceTopup"'), 'profileRefillBalanceTopup element exists in HTML');
 });
 
+test('referral modal elements exist in index.html', () => {
+  assert.ok(html.includes('id="referralModal"'), 'referralModal element exists in HTML');
+  assert.ok(html.includes('id="referralLinkInput"'), 'referralLinkInput element exists in HTML');
+  assert.ok(html.includes('id="referralStatus"'), 'referralStatus element exists in HTML');
+  assert.ok(html.includes('id="btnCopyReferralLink"'), 'btnCopyReferralLink element exists in HTML');
+});
+
 test('openProfileModal falls back gracefully when topup columns are missing', async () => {
   const dom = setupTestDom();
   let queryCount = 0;
