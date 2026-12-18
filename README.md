@@ -47,3 +47,40 @@ Marginalia is a browser-based, offline-ready Progressive Web App (PWA) for read-
 ├── tests/                # Automated test suite
 ├── package.json
 └── vercel.json
+```
+
+---
+
+## Self-Hosting and Deployment
+
+Marginalia is a static PWA plus Vercel serverless functions. To run your own copy:
+
+1. Install dependencies:
+   ```bash
+   npm install
+   ```
+2. Create a Supabase project and run every file in `supabase/migrations/` in order.
+3. Set these environment variables in your hosting provider (Vercel → Project Settings → Environment Variables):
+   - `SUPABASE_URL` (or `SUPABASE_PROJECT_URL` / `NEXT_PUBLIC_SUPABASE_URL`)
+   - `SUPABASE_ANON_KEY` (or `NEXT_PUBLIC_SUPABASE_ANON_KEY`)
+   - `SUPABASE_SERVICE_ROLE_KEY`
+   - `OPENAI_API_KEY`
+   - `PAYSTACK_SECRET_KEY`
+   - `TURNSTILE_SECRET` (or `TURNSTILE_SECRET_KEY`)
+   - `APP_ORIGIN` (or `PUBLIC_APP_ORIGIN`)
+   Optional: `OPENAI_SUMMARY_MODEL`, `OPENAI_TTS_MODEL`, `ELEVENLABS_MODEL`, `ELEVENLABS_OUTPUT_FORMAT`, `GOOGLE_TTS_API_KEY`, `PAYSTACK_WEBHOOK_ALLOWED_IPS`.
+4. Deploy to Vercel:
+   ```bash
+   npx vercel --prod
+   ```
+5. In Paystack, add your webhook URL (`https://<your-domain>/api/paystack-webhook`) and keep test mode on until review is complete.
+6. Run the checks before each deploy:
+   ```bash
+   npm test
+   npm run build
+   ```
+
+Notes:
+- Keep Paystack in test mode until a USD domiciliary account is added and Paystack review finishes.
+- `/api/referral` uses the service role key; the browser never reads the `referrals` table directly.
+- Book data lives in IndexedDB on the device; clearing site data removes it, so export a backup first.
