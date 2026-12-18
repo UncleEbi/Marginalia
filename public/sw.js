@@ -11,6 +11,7 @@ const SHELL = [
   './',
   './index.html',
   './style.css',
+  './pricing.config.js',
   './app.js',
   './pdf-extract.js',
   './tts-worker.js',
@@ -22,7 +23,7 @@ const SHELL = [
   './icons/ui-sprite.svg'
 ];
 // Same-origin files that must revalidate on every load (navigation requests match by mode).
-const NETWORK_FIRST_PATHS = new Set(['/', '/index.html', '/style.css', '/app.js', '/pdf-extract.js', '/tts-worker.js']);
+const NETWORK_FIRST_PATHS = new Set(['/', '/index.html', '/style.css', '/pricing.config.js', '/app.js', '/pdf-extract.js', '/tts-worker.js']);
 const CDN_HOSTS = ['cdnjs.cloudflare.com', 'cdn.jsdelivr.net'];
 
 self.addEventListener('install', (e) => {

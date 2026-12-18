@@ -328,6 +328,117 @@ async function withIdbStore(storeName, mode, callback, fallbackValue = null) {
   });
 }
 
+// Small on-device settings/preferences database. Kept separate from the bookshelf database so
+// first-run flags and the guest-summary counter never change the shelf schema or its backup.
+const META_DB_NAME = 'MarginaliaMetaDB';
+const META_STORE_NAME = 'meta';
+// Shared pricing/limits config (public/pricing.config.js). The fallback mirrors it for test and
+// offline environments where the config script has not run.
+const PRICING = window.MARGINALIA_PRICING || {
+  currency: { default: 'USD', home: 'NGN' },
+  currencies: ['NGN', 'USD'],
+  free: { id: 'free', name: 'Free Reader', price: { NGN: 0, USD: 0 }, neuralCharsTrial: 15000, summaryTotal: 3 },
+  pro: {
+    id: 'pro', name: 'Marginalia Pro', foundingRate: true,
+    prices: {
+      NGN: { monthly: 2400, yearly: 19900, yearlySavingsPct: 31 },
+      USD: { monthly: 6.99, yearly: 49, yearlySavingsPct: 42 }
+    },
+    neuralCharsPerMonth: 300000,
+    summariesPerMonth: 150
+  },
+  checkoutEnvKeys: {
+    NGN: { monthly: 'PAYSTACK_MONTHLY_NGN_URL', yearly: 'PAYSTACK_YEARLY_NGN_URL' },
+    USD: { monthly: 'GLOBAL_MONTHLY_USD_URL', yearly: 'GLOBAL_YEARLY_USD_URL' }
+  }
+};
+const FREE_NEURAL_CHARS = PRICING.free.neuralCharsTrial;
+const FREE_SUMMARY_CREDITS = PRICING.free.summaryTotal;
+const PRO_NEURAL_CHARS = PRICING.pro.neuralCharsPerMonth;
+const PRO_SUMMARY_CREDITS = PRICING.pro.summariesPerMonth;
+const SAMPLE_REMOVED_KEY = 'sample_doc_removed';
+const GUEST_SUMMARY_USED_KEY = 'guest_summary_used';
+// Guests get one preview summary before the sign-in wall. A signed-in Free Reader account has the
+// three free summaries from the shared pricing config.
+const GUEST_SUMMARY_LIMIT = 1;
+
+function openMetaDb() {
+  return new Promise((resolve) => {
+    if (typeof indexedDB === 'undefined') return resolve(null);
+    try {
+      const req = indexedDB.open(META_DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        try {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(META_STORE_NAME)) {
+            db.createObjectStore(META_STORE_NAME, { keyPath: 'key' });
+          }
+        } catch { }
+      };
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+      req.onblocked = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function metaDbHasStore(db) {
+  return Boolean(db && db.objectStoreNames && typeof db.objectStoreNames.contains === 'function' && db.objectStoreNames.contains(META_STORE_NAME));
+}
+
+async function metaRead(key) {
+  const db = await openMetaDb();
+  if (!metaDbHasStore(db)) return { ok: false, value: null };
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction([META_STORE_NAME], 'readonly');
+      const store = tx.objectStore(META_STORE_NAME);
+      if (!store || typeof store.get !== 'function') return resolve({ ok: false, value: null });
+      const req = store.get(key);
+      req.onsuccess = () => resolve({ ok: true, value: req.result ? req.result.value : null });
+      req.onerror = () => resolve({ ok: false, value: null });
+    } catch {
+      resolve({ ok: false, value: null });
+    }
+  });
+}
+
+async function metaWrite(key, value) {
+  const db = await openMetaDb();
+  if (!metaDbHasStore(db)) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction([META_STORE_NAME], 'readwrite');
+      const store = tx.objectStore(META_STORE_NAME);
+      if (!store || typeof store.put !== 'function') return resolve(false);
+      store.put({ key, value });
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+async function metaGet(key) {
+  const result = await metaRead(key);
+  return result.ok ? result.value : null;
+}
+
+async function getGuestSummaryState() {
+  const result = await metaRead(GUEST_SUMMARY_USED_KEY);
+  const used = result.ok ? Math.max(0, Number(result.value) || 0) : 0;
+  return { used, remaining: Math.max(0, GUEST_SUMMARY_LIMIT - used) };
+}
+
+async function markGuestSummaryUsed() {
+  const state = await getGuestSummaryState();
+  await metaWrite(GUEST_SUMMARY_USED_KEY, state.used + 1);
+}
+
 function encodeMonoWavBuffer(pcmData, sampleRate = 22050) {
   const totalSamples = pcmData.length;
   const buffer = new ArrayBuffer(44 + totalSamples * 2);
@@ -764,6 +875,56 @@ async function deleteBookFromShelfByTitle(title) {
 // Alias kept for callers/tests that name the rollback step differently.
 const cleanupFailedDocumentImport = deleteBookFromShelfByTitle;
 const rollbackPartialBookImport = deleteBookFromShelfByTitle;
+
+// Put the sample on an empty shelf once. Requires the meta store to answer, so a test or browser
+// with no working IndexedDB never receives a fake shelf entry.
+async function seedSampleDocumentIfNeeded() {
+  try {
+    const removed = await metaRead(SAMPLE_REMOVED_KEY);
+    if (!removed.ok || removed.value) return null;
+    const books = await getAllBooksFromShelf();
+    const existing = books.find((book) => book && book.title === SAMPLE_DOC_TITLE);
+    if (existing) return existing;
+    if (books.length > 0) return null;
+    const saved = await saveBookToShelf(SAMPLE_DOC_TITLE, SAMPLE_DOC_PAGES, SAMPLE_DOC_CHAPTERS, {});
+    if (!saved) return null;
+    return {
+      title: SAMPLE_DOC_TITLE,
+      pages: SAMPLE_DOC_PAGES,
+      chapters: SAMPLE_DOC_CHAPTERS,
+      currentPage: 0,
+      currentSentenceIdx: 0
+    };
+  } catch {
+    return null;
+  }
+}
+
+// One tap: open the sample and start word-by-word karaoke audio immediately.
+async function openSampleNow() {
+  const books = await getAllBooksFromShelf();
+  let sample = books.find((book) => book && book.title === SAMPLE_DOC_TITLE) || null;
+  if (!sample) {
+    // An explicit tap may bring the sample back after deletion; it stays dismissed on later loads.
+    await metaWrite(SAMPLE_REMOVED_KEY, false);
+    await saveBookToShelf(SAMPLE_DOC_TITLE, SAMPLE_DOC_PAGES, SAMPLE_DOC_CHAPTERS, {});
+    sample = (await getAllBooksFromShelf()).find((book) => book && book.title === SAMPLE_DOC_TITLE) || null;
+  }
+  const book = sample || {
+    title: SAMPLE_DOC_TITLE,
+    pages: SAMPLE_DOC_PAGES,
+    chapters: SAMPLE_DOC_CHAPTERS,
+    currentPage: 0,
+    currentSentenceIdx: 0
+  };
+  await openShelfBook(book);
+  currentPage = 0;
+  currentSentenceIdx = 0;
+  renderPage(0);
+  isPlaying = true;
+  if (activeEngine !== 'browser' && typeof unlockAudioForIOS === 'function') unlockAudioForIOS();
+  playCurrentSentence();
+}
 
 // ==============================
 // TWO-WAY PROGRESS SYNC
@@ -1678,15 +1839,15 @@ async function startPaystackCheckout(planId = null) {
       alert('Please sign in first so your Pro upgrade can be linked to your account.');
       return;
     }
-    // Only a plan id is sent: the server owns every price, so the UI can never disagree with
-    // what Paystack actually charges.
+    // Send the plan and the currency shown in the modal. The server still owns the price for that
+    // currency, so the fallback Paystack charge matches what the reader saw.
     const res = await fetch('/api/paystack-init', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${token}`
       },
-      body: JSON.stringify(planId ? { plan: planId } : {})
+      body: JSON.stringify({ ...(planId ? { plan: planId } : {}), currency: getProCurrency() })
     });
 
     const data = await res.json();
@@ -1704,6 +1865,13 @@ async function startPaystackCheckout(planId = null) {
 // Handler triggered by the upgrade buttons (requires a signed-in account so the payment can be linked)
 async function initiateProUpgrade(planId = null) {
   try {
+    // Environment-driven placeholder checkout links take priority when configured.
+    const directUrl = getProCheckoutUrl(getProCurrency(), proBillingTerm);
+    if (directUrl) {
+      closeModalById('paywallModal');
+      window.location.href = directUrl;
+      return;
+    }
     if (!supabaseClient) { authModal.style.display = 'flex'; return; }
     const { data: { session } } = await supabaseClient.auth.getSession();
     if (!session?.user) {
@@ -1735,7 +1903,7 @@ async function startRefillCheckout(packId) {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${token}`
       },
-      body: JSON.stringify({ pack_id: packId })
+      body: JSON.stringify({ pack_id: packId, currency: getProCurrency() })
     });
 
     const data = await res.json();
@@ -1750,11 +1918,22 @@ async function startRefillCheckout(packId) {
   }
 }
 
+// Refill packs for the currency currently selected in the modal, so the displayed price matches
+// the currency sent to checkout.
+function refillPacksForSelectedCurrency(data) {
+  const code = getProCurrency();
+  const byCurrency = data && data.refill_packs_by_currency;
+  const packs = (byCurrency && Array.isArray(byCurrency[code]))
+    ? byCurrency[code]
+    : ((data && data.refill_packs) || []);
+  return packs.filter((pack) => !pack.currency || pack.currency === code);
+}
+
 // When price data cannot be loaded, keep one plain upgrade option and, if refill packs exist for
 // this currency, one plain refill option so the user can still top up.
 async function renderPaywallFallback(list) {
   const data = await fetchProPlans();
-  const packs = (data && data.refill_packs) || [];
+  const packs = refillPacksForSelectedCurrency(data);
 
   if (!data) {
     const btn = document.createElement('button');
@@ -1801,26 +1980,11 @@ function isProActiveClient(profile) {
   return Number.isFinite(exp) && exp > Date.now();
 }
 
-// Monthly allowances of the paid tiers (mirrors TIERS in lib/pro-plan.js). The server seeds the
-// balances at purchase; these only label their denominators, so a paid account is never shown
-// against the 5,000-character free allowance.
-const PLAN_ALLOWANCES = {
-  student: { name: 'Student Pass', neuralChars: 15000, summaries: 50 },
-  studio: { name: 'Pro Studio', neuralChars: 100000, summaries: 50 }
-};
-
-// What the account bought, named for this market: "Student Pass" in Nigeria, "Reader" elsewhere.
-// The server sends both names with the price list, so the map above is only a fallback for the
-// moment before that call returns.
-function planTierName(tierId, fallback) {
-  const plan = proPlansCache?.plans?.find((p) => p.tier === tierId);
-  return plan?.tier_label || fallback;
-}
-
-// The allowance an account actually bought, or null for free and expired accounts.
+// The allowance an account actually has, or null for free and expired accounts. All paid plans
+// use the same Marginalia Pro allowance; legacy pro_tier values do not change it.
 function planAllowance(profile) {
   if (!isProActiveClient(profile)) return null;
-  return PLAN_ALLOWANCES[profile.pro_tier] || null;
+  return { name: PRICING.pro.name, neuralChars: PRO_NEURAL_CHARS, summaries: PRO_SUMMARY_CREDITS };
 }
 
 // --- PRO PLANS (every price comes from the server; the UI never invents one) ---
@@ -1840,103 +2004,238 @@ async function fetchProPlans() {
   }
 }
 
-function planById(data, planId) {
-  if (!data || !data.plans) return null;
-  return data.plans.find((p) => p.id === planId)
-    || data.plans.find((p) => p.id === data.default_plan)
-    || data.plans[0];
+// --- DUAL-CURRENCY PRO PRICING ---
+// Prices come from the shared pricing config so display and quota checks use the same numbers.
+const PRO_PRICING = {
+  NGN: {
+    code: 'NGN', symbol: '₦',
+    monthly: PRICING.pro.prices.NGN.monthly,
+    yearly: PRICING.pro.prices.NGN.yearly,
+    savingsPct: PRICING.pro.prices.NGN.yearlySavingsPct
+  },
+  USD: {
+    code: 'USD', symbol: '$',
+    monthly: PRICING.pro.prices.USD.monthly,
+    yearly: PRICING.pro.prices.USD.yearly,
+    savingsPct: PRICING.pro.prices.USD.yearlySavingsPct
+  }
+};
+let proBillingTerm = 'monthly';
+let currentPlanIsPro = false;
+
+function detectDefaultProCurrency() {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    const lang = String(navigator.language || '') + ' ' + (navigator.languages || []).join(' ');
+    if (/Africa\/Lagos/i.test(tz) || /(^|[\s,-])NG([\s,-]|$)/i.test(lang)) return 'NGN';
+  } catch (e) { }
+  return 'USD';
 }
 
-// Shows the monthly price on the profile button; the paywall lists every plan.
-async function refreshProPriceLabels() {
-  const data = await fetchProPlans();
-  const monthly = planById(data, data && data.default_plan);
-  if (monthly && profileUpgradeBtn) {
-    // The default plan is the cheapest tier's monthly term, so this is the "from" price
-    profileUpgradeBtn.innerHTML = `<svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-star"/></svg> Upgrade — from ${monthly.amount_display}/mo`;
+function getProCurrency() {
+  try {
+    const saved = localStorage.getItem('marginalia_currency');
+    if (saved === 'NGN' || saved === 'USD') return saved;
+  } catch { }
+  return detectDefaultProCurrency();
+}
+
+function formatProMoney(code, amount) {
+  const digits = Number.isInteger(amount) ? 0 : 2;
+  const value = Number(amount).toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  return `${code === 'NGN' ? '₦' : '$'}${value}`;
+}
+
+function syncCurrencyToggleUI(code) {
+  document.querySelectorAll('.currency-toggle-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.currency === code);
+  });
+}
+
+function updateProfileUpgradeAnchor() {
+  const code = getProCurrency();
+  const price = PRO_PRICING[code];
+  syncCurrencyToggleUI(code);
+  if (profileUpgradeBtn) {
+    profileUpgradeBtn.innerHTML = `<svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-star"/></svg> Upgrade to ${PRICING.pro.name} — ${formatProMoney(code, price.monthly)}/mo`;
   }
 }
 
-// Renders the plan choices. Each option starts a checkout for that exact plan id.
-async function openPaywall() {
-  paywallModal.style.display = 'flex';
-  const list = document.getElementById('proPlanList');
-  const headline = document.getElementById('proPriceHeadline');
-  if (!list) return;
-  const data = await fetchProPlans();
+function setProCurrency(code) {
+  const next = code === 'USD' ? 'USD' : 'NGN';
+  try { localStorage.setItem('marginalia_currency', next); } catch { }
+  refreshProPriceLabels();
+}
 
-  list.innerHTML = '';
-  if (headline) headline.style.display = 'none';
-  if (!data) {
-    // Price list unavailable: keep one plain option so checkout still works
+function proCheckoutPlanId() {
+  const defaultId = proPlansCache && proPlansCache.default_plan;
+  const tier = String(defaultId || 'pro').split('_')[0] || 'pro';
+  return `${tier}_${proBillingTerm === 'yearly' ? 'yearly' : 'monthly'}`;
+}
+
+// Placeholder checkout links resolved on the server from PAYSTACK_MONTHLY_NGN_URL,
+// PAYSTACK_YEARLY_NGN_URL, GLOBAL_MONTHLY_USD_URL and GLOBAL_YEARLY_USD_URL.
+function getProCheckoutUrl(code, term) {
+  const urls = proPlansCache && proPlansCache.checkout_urls;
+  const url = urls && urls[code] && urls[code][term];
+  return typeof url === 'string' && url.trim() ? url.trim() : '';
+}
+
+function renderRefillPacks(list, data) {
+  const refillPacks = refillPacksForSelectedCurrency(data);
+  if (!refillPacks.length) return;
+  const section = document.createElement('div');
+  section.className = 'pro-refill-section';
+  const sectionTitle = document.createElement('div');
+  sectionTitle.className = 'pro-refill-title';
+  sectionTitle.innerHTML = '<svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-bolt"/></svg> Refill Credits <span style="font-weight:400; color:var(--text-muted);">one-time · non-expiring</span>';
+  section.appendChild(sectionTitle);
+
+  refillPacks.forEach((pack) => {
     const btn = document.createElement('button');
     btn.className = 'pro-plan-option';
-    btn.innerHTML = '<span class="pro-plan-label">Upgrade to Pro</span><span class="pro-plan-price">Continue →</span>';
-    btn.addEventListener('click', () => initiateProUpgrade(null));
-    list.appendChild(btn);
-    return;
-  }
-
-  // "Student Pass — ₦2,000 / month (Approx. ~$1.50 USD · Billed in NGN)" so global visitors
-  // aren't confused by the naira numbers. Every figure still comes from the server, and the
-  // headline names the cheapest tier because that is the entry price.
-  const monthly = planById(data, data.default_plan);
-  if (headline && monthly) {
-    const usd = monthly.amount_usd_display;
-    headline.innerHTML = `
-      <span class="pro-price-main">${escapeHtml(monthly.tier_label || 'Marginalia Pro')} — ${escapeHtml(monthly.amount_display)} / month</span>
-      <span class="pro-price-detail">${usd ? `Approx. ~${escapeHtml(usd)} USD · ` : ''}Billed in ${escapeHtml(String(data.currency || 'NGN'))}</span>
-    `;
-    headline.style.display = '';
-  }
-
-  data.plans.forEach((plan) => {
-    const btn = document.createElement('button');
-    btn.className = 'pro-plan-option' + (plan.id === data.default_plan ? ' featured' : '');
-    // Six rows share three duration labels, so each one has to name its tier
-    const planTitle = plan.tier_label ? `${plan.tier_label} · ${plan.label}` : plan.label;
+    btn.type = 'button';
     btn.innerHTML = `
       <span class="pro-plan-label">
-        ${escapeHtml(planTitle)}${plan.note ? ` <em>· ${escapeHtml(plan.note)}</em>` : ''}
+        Refill · +${pack.neural_chars.toLocaleString()} neural chars
+        ${pack.ai_ops ? ` +${pack.ai_ops} AI summaries` : ''}
       </span>
       <span class="pro-plan-price-col">
-        <span class="pro-plan-price">${escapeHtml(plan.amount_display)}</span>
-        ${plan.amount_usd_display ? `<span class="pro-plan-price-usd">~${escapeHtml(plan.amount_usd_display)} USD</span>` : ''}
+        <span class="pro-plan-price">${escapeHtml(pack.amount_display)}</span>
       </span>
     `;
-    btn.addEventListener('click', () => initiateProUpgrade(plan.id));
-    list.appendChild(btn);
+    btn.addEventListener('click', () => startRefillCheckout(pack.id));
+    section.appendChild(btn);
   });
+  list.appendChild(section);
+}
 
-  // --- REFILL PACKS (one-time credits, non-expiring) ---
-  const refillPacks = data?.refill_packs || [];
-  if (refillPacks.length) {
-    const section = document.createElement('div');
-    section.className = 'pro-refill-section';
-    const sectionTitle = document.createElement('div');
-    sectionTitle.className = 'pro-refill-title';
-    sectionTitle.innerHTML = '<svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-bolt"/></svg> Refill Credits <span style="font-weight:400; color:var(--text-muted);">one-time · non-expiring</span>';
-    section.appendChild(sectionTitle);
-
-    refillPacks.forEach((pack) => {
-      const btn = document.createElement('button');
-      btn.className = 'pro-plan-option';
-      btn.type = 'button';
-      btn.innerHTML = `
-        <span class="pro-plan-label">
-          Refill · +${pack.neural_chars.toLocaleString()} neural chars
-          ${pack.ai_ops ? ` +${pack.ai_ops} AI summaries` : ''}
-        </span>
-        <span class="pro-plan-price-col">
-          <span class="pro-plan-price">${escapeHtml(pack.amount_display)}</span>
-        </span>
-      `;
-      btn.addEventListener('click', () => startRefillCheckout(pack.id));
-      section.appendChild(btn);
-    });
-
-    list.appendChild(section);
+// Exact remaining quota for the current plan, using the shared limits.
+function proQuotaLines(isPro) {
+  if (isPro !== currentPlanIsPro) return [];
+  const aiLeft = readRememberedQuota('ai');
+  const charsLeft = readRememberedQuota('audio');
+  const lines = [];
+  if (Number.isFinite(aiLeft)) {
+    lines.push(isPro
+      ? `${Math.max(0, aiLeft).toLocaleString()} of ${PRO_SUMMARY_CREDITS} AI summaries left / mo`
+      : `${Math.max(0, aiLeft).toLocaleString()} of ${FREE_SUMMARY_CREDITS} free summaries left`);
   }
+  if (Number.isFinite(charsLeft)) {
+    lines.push(isPro
+      ? `${Math.max(0, charsLeft).toLocaleString()} / ${PRO_NEURAL_CHARS.toLocaleString()} cloud TTS chars left / mo`
+      : `${Math.max(0, charsLeft).toLocaleString()} / ${FREE_NEURAL_CHARS.toLocaleString()} trial chars left`);
+  }
+  return lines;
+}
+
+function pricingFeaturesHTML(isPro) {
+  const rows = [
+    ['EPUB, PDF, DOCX & TXT Parsing', PRICING.free.features?.parsing || 'Unlimited (offline IndexedDB)'],
+    ['Synchronized Word Karaoke & Themes', 'Unlimited'],
+    ['Standard / On-Device Voices', 'Unlimited'],
+    ['Studio Cloud Voices (OpenAI / ElevenLabs)', isPro
+      ? `${PRO_NEURAL_CHARS.toLocaleString()} chars/month (~5 hours audio)`
+      : `${FREE_NEURAL_CHARS.toLocaleString()} chars trial (~15 mins)`],
+    ['AI Chapter & Document Summaries', isPro
+      ? `Unlimited (fair-use cap: ${PRO_SUMMARY_CREDITS}/mo)`
+      : `${FREE_SUMMARY_CREDITS} free summaries total`],
+    ['Custom API Keys (BYOK)', 'Supported (free)']
+  ];
+  return rows.map(([name, value]) =>
+    `<li><span class="pricing-feature-name">${escapeHtml(name)}</span><span class="pricing-feature-value">${escapeHtml(value)}</span></li>`
+  ).join('');
+}
+
+// Clean Free vs Pro comparison with NGN/USD and Monthly/Yearly toggles and exact quota numbers.
+function renderPaywallPricing() {
+  const list = document.getElementById('proPlanList');
+  const headline = document.getElementById('proPriceHeadline');
+  const quota = document.getElementById('paywallQuotaSummary');
+  const billingToggle = document.getElementById('paywallBillingToggle');
+  if (!list) return;
+  const code = getProCurrency();
+  const price = PRO_PRICING[code];
+  const freeLabel = formatProMoney(code, 0);
+  const monthlyLabel = formatProMoney(code, price.monthly);
+  const yearlyLabel = formatProMoney(code, price.yearly);
+  const selectedPrice = proBillingTerm === 'yearly' ? yearlyLabel : monthlyLabel;
+  const termUnit = proBillingTerm === 'yearly' ? 'year' : 'month';
+  syncCurrencyToggleUI(code);
+
+  if (quota) {
+    const parts = proQuotaLines(currentPlanIsPro);
+    quota.textContent = `${parts.length ? `${parts.join(' · ')}. ` : ''}${PRICING.free.name}: ${FREE_SUMMARY_CREDITS} free summaries total, ${FREE_NEURAL_CHARS.toLocaleString()} Studio Cloud Voice trial chars. ${PRICING.pro.name}: ${PRO_NEURAL_CHARS.toLocaleString()} Studio Cloud Voice chars/month and ${PRO_SUMMARY_CREDITS} AI summaries/month (fair use).`;
+  }
+  if (headline) {
+    headline.innerHTML = `
+      <span class="pro-price-main">Free ${freeLabel} vs ${escapeHtml(PRICING.pro.name)} ${selectedPrice}/${termUnit}</span>
+      <span class="pro-price-detail">${PRICING.pro.foundingRate ? 'Founding Rate · ' : ''}${PRO_NEURAL_CHARS.toLocaleString()} Studio Cloud Voice chars/mo · ${PRO_SUMMARY_CREDITS} AI summaries/mo fair use</span>
+    `;
+  }
+
+  if (billingToggle) {
+    billingToggle.innerHTML = `
+      <button type="button" class="pro-term-btn${proBillingTerm === 'monthly' ? ' active' : ''}" data-term="monthly">Monthly · ${monthlyLabel}/month</button>
+      <button type="button" class="pro-term-btn${proBillingTerm === 'yearly' ? ' active' : ''}" data-term="yearly">Yearly · ${yearlyLabel}/year <span class="save-badge">Save ${price.savingsPct}%</span></button>
+    `;
+    billingToggle.querySelectorAll('.pro-term-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        proBillingTerm = btn.dataset.term === 'yearly' ? 'yearly' : 'monthly';
+        renderPaywallPricing();
+      });
+    });
+  }
+
+  list.innerHTML = '';
+  const cards = document.createElement('div');
+  cards.className = 'pricing-cards';
+
+  const freeQuota = proQuotaLines(false);
+  const freeCard = document.createElement('div');
+  freeCard.className = 'pricing-card';
+  freeCard.innerHTML = `
+    <div class="pricing-card-head"><span>${escapeHtml(PRICING.free.name)}</span></div>
+    <div class="pricing-card-price">${freeLabel}</div>
+    <div class="pricing-card-sub">Forever Free</div>
+    <ul class="pricing-features">${pricingFeaturesHTML(false)}</ul>
+    <div class="pricing-current-quota">${freeQuota.length ? freeQuota.map(escapeHtml).join('<br>') : `${FREE_SUMMARY_CREDITS} free summaries total`}</div>
+  `;
+  cards.appendChild(freeCard);
+
+  const proQuota = proQuotaLines(true);
+  const proCard = document.createElement('div');
+  proCard.className = 'pricing-card pro-card';
+  proCard.innerHTML = `
+    <div class="pricing-card-head"><span>${escapeHtml(PRICING.pro.name)}</span>${PRICING.pro.foundingRate ? '<span class="save-badge">Founding Rate</span>' : ''}</div>
+    <div class="pricing-card-price">${selectedPrice}<span class="pricing-card-sub">/${termUnit}</span></div>
+    <div class="pricing-card-sub">${proBillingTerm === 'yearly'
+      ? `Billed yearly · Save ${price.savingsPct}%`
+      : `Or ${yearlyLabel}/year <span class="save-badge">Save ${price.savingsPct}%</span>`}</div>
+    <ul class="pricing-features">${pricingFeaturesHTML(true)}</ul>
+    <div class="pricing-current-quota">${proQuota.length ? proQuota.map(escapeHtml).join('<br>') : `${PRO_NEURAL_CHARS.toLocaleString()} Studio Cloud Voice chars/month · ${PRO_SUMMARY_CREDITS} AI summaries/month fair use`}</div>
+    <button type="button" class="pricing-cta" id="paywallUpgradeBtn">Upgrade to ${escapeHtml(PRICING.pro.name)}</button>
+  `;
+  proCard.querySelector('#paywallUpgradeBtn').addEventListener('click', () => initiateProUpgrade(proCheckoutPlanId()));
+  cards.appendChild(proCard);
+  list.appendChild(cards);
+
+  renderRefillPacks(list, proPlansCache);
+}
+
+// Updates the profile button anchor and re-renders the paywall when it is open.
+async function refreshProPriceLabels() {
+  await fetchProPlans();
+  updateProfileUpgradeAnchor();
+  if (paywallModal && paywallModal.style.display === 'flex') renderPaywallPricing();
+}
+
+async function openPaywall() {
+  paywallModal.style.display = 'flex';
+  renderPaywallPricing(); // immediate and offline-safe, with exact Free vs Pro quotas
+  fetchProPlans().then(() => {
+    if (paywallModal && paywallModal.style.display === 'flex') renderPaywallPricing();
+  }).catch(() => { });
 }
 
 async function updateBookProgressInDB(title, page, sentenceIdx) {
@@ -2855,7 +3154,7 @@ let bookPages = [
   ],
   [
     "Tap Play in the bottom dock to listen with synchronized word-by-word karaoke highlighting.",
-    "Tap the floating Voice Pill above the page (or open Options) to switch between Browser Native voices, Studio (On-Device) Kokoro neural voices running in the background, or cloud ElevenLabs and OpenAI Audio with your quota or personal API keys.",
+    "Tap the floating Voice Pill above the page (or open Options) to switch between Basic Offline voices, Studio (On-Device) Kokoro neural voices running in the background, or cloud ElevenLabs and OpenAI Audio with your quota or personal API keys.",
     "Cached neural audio replays with zero extra credits, and the player dock lets you adjust speed (0.8x to 1.6x), jump 15 seconds forward or back, control volume, or set a Sleep Timer by minutes or end of chapter.",
     "Lock your screen or use Bluetooth headphones: single-tap Next or Previous skips sentences, and double-tap Next to drop a bookmark at your exact sentence."
   ],
@@ -2893,6 +3192,49 @@ let bookChapters = [
   { title: "6. STEM Rules & Display Options", pageIndex: 5 }
 ];
 
+// --- FIRST-RUN SAMPLE DOCUMENT ---
+// Shown when the shelf is empty so a new reader can hear word-level karaoke in one tap without
+// uploading a file. Deleting it sets SAMPLE_REMOVED_KEY in IndexedDB so it never comes back on its own.
+const SAMPLE_DOC_TITLE = 'The Lantern on the Night Train';
+const SAMPLE_DOC_PAGES = [
+  [
+    'Rain tapped against the windows of the last train north, and Mira had a whole carriage to herself.',
+    'She had boarded with a heavy suitcase, a cold cup of tea, and a question she had been carrying for years.',
+    'On the seat across from her lay a small brass lantern, its glass dark and its handle worn smooth.',
+    'A folded card beneath it read: "For the traveler who still believes the path will show itself."',
+    'The train lurched, the lantern rolled, and Mira caught it before it hit the floor.',
+    'As her fingers closed around the handle, a thin line of warm light flickered inside the glass.'
+  ],
+  [
+    'An old conductor paused in the doorway, his cap dripping rain onto the carpet.',
+    '"That lantern belonged to my grandfather," he said quietly. "He carried it through every station he ever served."',
+    '"He used to say a lantern never argues with the dark, and it never asks the road to be shorter."',
+    'Mira looked at the glow. It was not bright, but it was steady, and somehow it made the empty carriage feel less lonely.',
+    '"I am trying to decide whether to go back home," she told him.',
+    'The conductor nodded as if he had heard the question before.'
+  ],
+  [
+    '"My grandfather left home at seventeen with that lantern and three coins," the conductor said.',
+    '"The first winter was hard. He slept in stations, learned to fix clocks, and wrote letters home he never sent."',
+    '"When people asked if he regretted leaving, he told them the light was enough for the next step, and the next step was enough for the night."',
+    'Mira smiled. She had spent so long searching for a map that she had forgotten how to take one honest step.',
+    'The train slowed as the rain eased, and the station lights appeared one by one beyond the glass.'
+  ],
+  [
+    'The conductor opened the door and stepped down into the mist.',
+    '"Keep it until you reach the place where you can pass it on," he said. "Then you will know the road was yours."',
+    'Mira watched the train pull away and felt the lantern warm against her palm.',
+    'She took out her phone, opened the message she had been avoiding, and typed five simple words: "I am coming home tomorrow."',
+    'The reply arrived before the train reached the city: "We will leave the light on."',
+    'Mira laughed, wiped the rain from the window, and let the steady glow guide her forward.'
+  ]
+];
+const SAMPLE_DOC_CHAPTERS = [
+  { title: '1. The Empty Carriage', pageIndex: 0 },
+  { title: '2. The Conductor\'s Story', pageIndex: 2 },
+  { title: '3. The Next Step', pageIndex: 3 }
+];
+
 let originalBookPages = null;
 let originalDocName = null;
 let originalPage = 0;
@@ -2900,7 +3242,7 @@ let originalPage = 0;
 let currentPage = 0;
 let currentSentenceIdx = 0;
 let isPlaying = false;
-let activeEngine = 'browser';
+let activeEngine = 'wasm';
 let playbackSpeed = 1.0;
 // The top of the ramp stays gentle on purpose. The old 1.5 -> 1.8 -> 2.0 tail made both browser
 // voices and the neural ones run together and become hard to follow, so the top preset is 1.6x.
@@ -4470,6 +4812,7 @@ function buildContinueCard(book, options = {}) {
 // Deleting a saved book is offered from both the resume row and the list row.
 async function removeShelfBook(book, mode) {
   if (!confirm(`Remove "${book.title}" from My Shelf?`)) return;
+  if (book.title === SAMPLE_DOC_TITLE) await metaWrite(SAMPLE_REMOVED_KEY, true);
   await deleteBookFromShelf(book.id, book.title);
   // The local delete is already done: the cloud row follows in the background so the shelf refresh
   // never waits on auth or the network.
@@ -4514,7 +4857,7 @@ async function showShelfModal(mode = "shelf", options = {}) {
   shelfModalList.innerHTML = '';
 
   if (books.length === 0) {
-    shelfModalList.innerHTML = '<div style="text-align:center; padding:2rem; color:var(--text-muted); font-size:0.85rem;">No books saved yet. Tap "Open" to load a file.</div>';
+    shelfModalList.innerHTML = '<div style="text-align:center; padding:2rem; color:var(--text-muted); font-size:0.85rem;">No books saved yet. Tap "Open" to load a file, or try the 3-minute sample above.</div>';
   } else {
     const continueBook = lastReadBook(books);
     if (continueBook) shelfModalList.appendChild(buildShelfResumeRow(continueBook, mode));
@@ -4577,6 +4920,8 @@ navMyShelf.addEventListener('click', () => showShelfModal("shelf"));
 // to open the menu to find the book they were in the middle of.
 const openShelfBtn = document.getElementById('openShelfBtn');
 if (openShelfBtn) openShelfBtn.addEventListener('click', () => showShelfModal('shelf'));
+const listenSampleNowBtn = document.getElementById('listenSampleNowBtn');
+if (listenSampleNowBtn) listenSampleNowBtn.addEventListener('click', () => { closeDrawer(); openSampleNow(); });
 
 // Reading progress hairline under the header: the always-visible answer to "how far in am I?".
 const readingProgressBar = document.getElementById('readingProgressBar');
@@ -5954,6 +6299,7 @@ saveOptionsBtn.addEventListener('click', () => {
 // The Account window's HTML ships with demo values (U / user@example.com / Free Tier / 5,000 / 5,000).
 // Wipe them so nobody ever sees a pretend account: on page load, on sign-out, and whenever nobody is signed in.
 function resetProfileModalPlaceholders() {
+  currentPlanIsPro = false;
   profileModalAvatar.textContent = '';
   profileModalEmail.textContent = '';
   profileModalTier.textContent = '';
@@ -6025,7 +6371,7 @@ async function openProfileModal() {
   const fetchProfile = async () => {
     let { data: profile, error: profileError } = await supabaseClient
       .from('profiles')
-      .select('neural_chars_remaining, summary_credits_remaining, tier, pro_tier, pro_expires_at, pro_quota_resets_at, topup_neural_chars, topup_ai_ops')
+      .select('neural_chars_remaining, summary_credits_remaining, tier, pro_expires_at, pro_quota_resets_at, topup_neural_chars, topup_ai_ops')
       .eq('id', user.id)
       .maybeSingle();
 
@@ -6034,7 +6380,7 @@ async function openProfileModal() {
       console.warn('Retrying profile fetch without topup columns:', profileError.message);
       const fallback = await supabaseClient
         .from('profiles')
-        .select('neural_chars_remaining, summary_credits_remaining, tier, pro_tier, pro_expires_at, pro_quota_resets_at')
+        .select('neural_chars_remaining, summary_credits_remaining, tier, pro_expires_at, pro_quota_resets_at')
         .eq('id', user.id)
         .maybeSingle();
       profile = fallback.data;
@@ -6057,6 +6403,7 @@ async function openProfileModal() {
 
   // A failed lookup must not be shown as real numbers (it used to fall back to a full 5,000 / 3)
   if (profileError) {
+    currentPlanIsPro = false;
     console.error('Failed to load profile details:', profileError);
     profileModalTier.textContent = "Couldn't load your account details";
     profileNeuralCount.textContent = '—';
@@ -6071,27 +6418,32 @@ async function openProfileModal() {
 
   const tier = profile?.tier || 'free';
   const allowance = planAllowance(profile);
+  currentPlanIsPro = Boolean(allowance);
   if (tier === 'pro') {
     profileModalTier.textContent = allowance
-      ? `🌟 ${planTierName(profile.pro_tier, allowance.name)} · until ${new Date(profile.pro_expires_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`
+      ? `🌟 ${PRICING.pro.name}${PRICING.pro.foundingRate ? ' (Founding Rate)' : ''} · until ${new Date(profile.pro_expires_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`
       : isProActiveClient(profile)
-        ? '🌟 Pro'
+        ? `🌟 ${PRICING.pro.name}`
         : '⚡ Free Trial Account (Pro expired)';
   } else {
     profileModalTier.textContent = '⚡ Free Trial Account';
   }
 
-  // The denominator is the allowance this account actually bought; free accounts get 5,000
-  const charAllowance = allowance ? allowance.neuralChars : 5000;
+  // Free accounts get the one-time trial; active Pro accounts get the monthly allowance.
+  const charAllowance = allowance ? allowance.neuralChars : FREE_NEURAL_CHARS;
   const chars = profile?.neural_chars_remaining ?? charAllowance;
   rememberQuota('audio', chars);
-  profileNeuralCount.textContent = `${chars.toLocaleString()} / ${charAllowance.toLocaleString()} Chars`;
+  profileNeuralCount.textContent = allowance
+    ? `${chars.toLocaleString()} / ${charAllowance.toLocaleString()} cloud TTS chars left / mo`
+    : `${chars.toLocaleString()} / ${charAllowance.toLocaleString()} trial chars left`;
   const fillPct = Math.max(0, Math.min(100, (chars / charAllowance) * 100));
   profileNeuralProgress.style.width = `${fillPct}%`;
 
-  const summaries = profile?.summary_credits_remaining ?? (allowance ? allowance.summaries : 3);
+  const summaries = profile?.summary_credits_remaining ?? (allowance ? allowance.summaries : FREE_SUMMARY_CREDITS);
   rememberQuota('ai', summaries);
-  profileSummaryCount.textContent = `${summaries} Remaining`;
+  profileSummaryCount.textContent = allowance
+    ? `${summaries.toLocaleString()} of ${PRO_SUMMARY_CREDITS} AI summaries left / mo`
+    : `${summaries.toLocaleString()} of ${FREE_SUMMARY_CREDITS} free summaries left`;
 
   // Paid allowances refill every period; say when, so a spent balance does not read as a dead end.
   // Free accounts never refill, so the line stays hidden for them.
@@ -6159,7 +6511,11 @@ profileOpenOptionsBtn.addEventListener('click', () => {
 
 profileUpgradeBtn.addEventListener('click', () => {
   closeModalById('profileModal');
-  openPaywall(); // lists every plan with the server's prices
+  openPaywall();
+});
+
+document.querySelectorAll('.currency-toggle-btn').forEach((btn) => {
+  btn.addEventListener('click', () => setProCurrency(btn.dataset.currency));
 });
 
 profileSignOutBtn.addEventListener('click', async () => {
@@ -6263,7 +6619,7 @@ async function updateAuthBadge(explicitRemaining = null) {
       .eq('id', session.user.id)
       .maybeSingle();
 
-    const remaining = profile ? profile.neural_chars_remaining : 5000;
+    const remaining = profile ? profile.neural_chars_remaining : FREE_NEURAL_CHARS;
     rememberQuota('audio', remaining);
     setCreditBadge(initial, String(remaining.toLocaleString()));
   } else {
@@ -6786,6 +7142,8 @@ summarizeBtn.addEventListener('click', async () => {
   if (originalBookPages) { showToast("Return to the book first (← Book) to summarize it again."); return; }
   const customOpenAi = localStorage.getItem('marginalia_byok_openai') || '';
   let notice = "Free offline summary: no key or account needed";
+  let isGuest = false;
+  let signedIn = false;
   if (customOpenAi) {
     notice = "Using your OpenAI key (AI summary)";
   } else {
@@ -6794,25 +7152,47 @@ summarizeBtn.addEventListener('click', async () => {
       try {
         const { data: { session } } = await supabaseClient.auth.getSession();
         if (session) {
-          const { data: profile } = await supabaseClient.from('profiles').select('summary_credits_remaining, tier, pro_tier, pro_expires_at').eq('id', session.user.id).maybeSingle();
+          signedIn = true;
+          const { data: profile } = await supabaseClient.from('profiles').select('summary_credits_remaining, tier, pro_expires_at').eq('id', session.user.id).maybeSingle();
           if (profile) {
             const allowance = planAllowance(profile);
-            const remainingOps = profile.summary_credits_remaining ?? (allowance ? 0 : 3);
+            currentPlanIsPro = Boolean(allowance);
+            const remainingOps = profile.summary_credits_remaining ?? (allowance ? allowance.summaries : FREE_SUMMARY_CREDITS);
             rememberQuota('ai', remainingOps);
             if (allowance) {
-              notice = `Plan: ${planTierName(profile.pro_tier, allowance.name)} (${remainingOps} AI summaries left)`;
+              notice = `${PRICING.pro.name}: ${remainingOps} of ${PRO_SUMMARY_CREDITS} AI summaries left / mo`;
             } else {
-              notice = remainingOps > 0 ? `Free trial: ${remainingOps} AI summaries left` : "AI trial used up: offline summary active";
+              notice = remainingOps > 0
+                ? `Free plan: ${remainingOps} of ${FREE_SUMMARY_CREDITS} free summaries left`
+                : `No AI summaries left — BYOK in Options is free, or upgrade to ${PRICING.pro.name}`;
             }
           }
         }
       } catch (e) { }
     }
+    if (!signedIn) {
+      const guest = await getGuestSummaryState();
+      if (guest.remaining <= 0) {
+        // The auth dialog already carries the value-first copy when it opens.
+        openSignInDialog();
+        return;
+      }
+      isGuest = true;
+      notice = guest.remaining === 1
+        ? '1 free AI summary left — no account needed.'
+        : `${guest.remaining} free AI summaries left — no account needed.`;
+    }
   }
   summaryTrialNotice.textContent = notice;
+  summaryTrialNotice.dataset.guest = isGuest ? '1' : '';
   refreshSummaryPreflight();
   summaryModal.style.display = 'flex';
 });
+
+function showGuestSignInWall() {
+  openSignInDialog();
+  renderPage(currentPage);
+}
 
 async function triggerSummarize(mode) {
   const runToken = ++summaryLoadToken;
@@ -6823,8 +7203,16 @@ async function triggerSummarize(mode) {
   const text = summarySourceText(mode);
   if (!text.trim()) { alert("No text to summarize."); return; }
 
+  const authToken = customOpenAi ? null : await getFreshAuthToken();
+  const guestState = (!customOpenAi && !authToken) ? await getGuestSummaryState() : null;
+  const isGuestSummary = Boolean(guestState && guestState.remaining > 0);
+  if (guestState && guestState.remaining <= 0) {
+    showGuestSignInWall();
+    return;
+  }
+
   const summaryEstimate = estimateAiAction(text.length);
-  const budget = actionBudgetGate('ai', summaryEstimate, { funded: !customOpenAi });
+  const budget = actionBudgetGate('ai', summaryEstimate, { funded: !customOpenAi && !isGuestSummary });
   if (!budget.ok) {
     showToast(budget.message);
     refreshSummaryPreflight();
@@ -6850,7 +7238,7 @@ async function triggerSummarize(mode) {
         showToast(`OpenAI key error (${e.message}). Using offline summary.`);
       }
     } else {
-      const token = await getFreshAuthToken();
+      const token = authToken;
       if (token) {
         try {
           const headers = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` };
@@ -6872,8 +7260,11 @@ async function triggerSummarize(mode) {
             return;
           }
           if (data && (res.status === 402 || data.trialExhausted)) {
-            profileSummaryCount.textContent = '0 Remaining';
+            profileSummaryCount.textContent = currentPlanIsPro
+              ? `0 of ${PRO_SUMMARY_CREDITS} AI summaries left / mo`
+              : `0 of ${FREE_SUMMARY_CREDITS} free summaries left`;
             showToast("AI summaries used up. Using offline summary.");
+            openPaywall();
           } else if (explainAiRefusal(res.status, data && data.error, retryAfterSeconds(res, data))) {
             // Verification gate or rate limit: already explained; the offline summary below still reads.
           } else if (res.ok && data && data.summary) {
@@ -6882,13 +7273,16 @@ async function triggerSummarize(mode) {
             aiOpConsumed = true;
             // the server tells us exactly how many are left after this one
             if (data.unlimited) {
-              profileSummaryCount.textContent = 'Unlimited';
+              profileSummaryCount.textContent = 'Unlimited (BYOK)';
             } else if (typeof data.summaries_remaining === 'number') {
               rememberQuota('ai', data.summaries_remaining);
-              profileSummaryCount.textContent = `${data.summaries_remaining} Remaining`;
-              showToast(data.summaries_remaining === 0
+              const rem = Math.max(0, data.summaries_remaining);
+              profileSummaryCount.textContent = currentPlanIsPro
+                ? `${rem} of ${PRO_SUMMARY_CREDITS} AI summaries left / mo`
+                : `${rem} of ${FREE_SUMMARY_CREDITS} free summaries left`;
+              showToast(rem === 0
                 ? "That was your last AI summary."
-                : `AI summaries left: ${data.summaries_remaining}`);
+                : `AI summaries left: ${rem}`);
             }
           } else {
             const why = (data && data.error) ? data.error : `server error ${res.status}`;
@@ -6896,6 +7290,45 @@ async function triggerSummarize(mode) {
           }
         } catch (e) {
           console.warn('Backend summary network fallback:', e);
+        }
+      } else if (isGuestSummary) {
+        try {
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 20000);
+          let res;
+          try {
+            res = await fetch('/api/summarize', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ text, mode, guest: true }),
+              signal: controller.signal
+            });
+          } finally {
+            clearTimeout(timeoutId);
+          }
+          if (runToken !== summaryLoadToken) return;
+          if (res.status === 429) {
+            // The server's one-summary guest allowance is already spent (for example after local
+            // storage was cleared). Treat it like the local limit and open the sign-in wall.
+            await markGuestSummaryUsed();
+            showGuestSignInWall();
+            return;
+          }
+          const data = await res.json().catch(() => null);
+          if (explainAiRefusal(res.status, data && data.error, retryAfterSeconds(res, data))) {
+            // Verification gate or rate limit: already explained; the offline summary below still reads.
+          } else if (res.ok && data && data.summary) {
+            summary = data.summary;
+            label = 'AI Summary';
+            aiOpConsumed = true;
+            await markGuestSummaryUsed();
+            summaryTrialNotice.textContent = 'Guest preview used — sign in to unlock remaining free trial summaries.';
+          } else {
+            const why = (data && data.error) ? data.error : `server error ${res.status}`;
+            showToast(`AI summary unavailable (${String(why).slice(0, 80)}). Using offline summary.`);
+          }
+        } catch (e) {
+          console.warn('Guest summary network fallback:', e);
         }
       }
     }
@@ -7829,7 +8262,20 @@ function declineStudioModelDownload() {
   });
   populateVoices();
   renderStudioStats();
-  showToast('Studio needs a one-time model download. Switched to Native Voice — choose Studio in Options when you have data.');
+  showToast('Studio needs a one-time model download. Switched to Basic Offline voice — choose Studio in Options when you have data.');
+}
+
+// A device that cannot start the WASM model still needs to read aloud. Switch to the browser's
+// built-in voice once and keep going instead of leaving playback stuck on an error.
+function fallbackStudioToBrowser() {
+  activeEngine = 'browser';
+  try { localStorage.setItem('marginalia_active_engine', 'browser'); } catch { }
+  document.querySelectorAll('.engine-tab').forEach((t) => {
+    t.classList.toggle('active', t.dataset.engine === 'browser');
+  });
+  populateVoices();
+  renderStudioStats();
+  showToast('Studio neural voice could not start on this device. Switched to Basic Offline voice.');
 }
 
 // What to tell the reader when the on-device engine cannot start, which depends on whether the model
@@ -7838,10 +8284,10 @@ function studioVoiceErrorMessage() {
   const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
   if (studioModelReady()) {
     return offline
-      ? 'Studio could not start its voice while offline. Switch to Native Voice to keep reading.'
-      : 'Studio could not start its on-device voice. Try again, or switch to Native Voice.';
+                ? 'Studio could not start its voice while offline. Switch to Basic Offline voice to keep reading.'
+          : 'Studio could not start its on-device voice. Try again, or switch to Basic Offline voice.';
   }
-  return 'Studio (On-Device) voice needs an internet connection once to download the model (~85 MB). Switch to Native Voice for offline reading right now.';
+  return 'Studio (On-Device) voice needs an internet connection once to download the model (~85 MB). Switch to Basic Offline voice for offline reading right now.';
 }
 
 function studioModelStatusText() {
@@ -8808,17 +9254,11 @@ async function canExportAudio() {
 
   const { data: profile } = await supabaseClient
     .from('profiles')
-    .select('tier, pro_tier, pro_expires_at')
+    .select('tier, pro_expires_at')
     .eq('id', session.user.id)
     .maybeSingle();
 
-  if (profile && isProActiveClient(profile)) {
-    const tier = profile.pro_tier;
-    if (tier === 'pro_ng' || tier === 'pro_intl' || tier === 'student' || tier === 'studio' || profile.tier === 'pro') {
-      return true;
-    }
-  }
-  return false;
+  return Boolean(profile && isProActiveClient(profile));
 }
 
 // Export uses the same persistent and in-memory clips as playback, so it must quote only what it
@@ -9469,6 +9909,9 @@ async function speakServerless(text, opts = {}) {
       // stopAudio() above already paused playback; the notice carries the countdown and next step.
     } else if (err && err.code === 'ACTION_CAP_REACHED') {
       showToast(err.message || 'This audio action is past your daily cap.');
+    } else if (err && (err.status === 402 || err.code === 'NEURAL_QUOTA_EXCEEDED')) {
+      showToast(`Studio Cloud Voice trial used up. Upgrade to ${PRICING.pro.name} for ${PRO_NEURAL_CHARS.toLocaleString()} chars/month, or switch to an on-device voice.`);
+      openPaywall();
     } else if (err && err.code === 'OPENAI_TTS_RETIRED' && activeEngine !== 'wasm') {
       if (standalone) {
         // A tap-to-hear selection stays on the voice the reader picked; only reading continues.
@@ -9478,7 +9921,12 @@ async function speakServerless(text, opts = {}) {
         switchToStudioVoice();
       }
     } else if (activeEngine === 'wasm') {
-      showToast(err.message || 'Could not start Studio on-device voice.');
+      fallbackStudioToBrowser();
+      if (!standalone) {
+        // stopAudio() cleared isPlaying above; resume on the fallback voice once.
+        isPlaying = true;
+        setTimeout(() => { if (isPlaying) playCurrentSentence(); }, 60);
+      }
     } else {
       alert(err.message);
     }
@@ -10901,6 +11349,11 @@ if (savedEngine && voicePresets[savedEngine] && savedEngine !== activeEngine) {
   activeEngine = savedEngine;
   document.querySelectorAll('.engine-tab').forEach(t => t.classList.toggle('active', t.dataset.engine === savedEngine));
 }
+// No WebAssembly means the on-device neural engine cannot run at all: start on Basic Offline.
+if (typeof WebAssembly === 'undefined') {
+  activeEngine = 'browser';
+  document.querySelectorAll('.engine-tab').forEach(t => t.classList.toggle('active', t.dataset.engine === 'browser'));
+}
 
 if (activeEngine === 'wasm' && typeof window !== 'undefined') {
   // A returning Studio reader already opted in, but don't start the model download on a passive
@@ -11099,7 +11552,7 @@ async function explainDiagram(imgSrc, captionText = "") {
 
     if (res.status === 402 || data.trialExhausted) {
       // Vision AI is on the same two-bucket AI-ops model as /api/summarize.
-      paywallModal.style.display = 'flex';
+      openPaywall();
       renderPage(currentPage);
       return;
     }
@@ -11556,7 +12009,8 @@ async function ocrScannedPdf(lib, uint8) {
       continue;
     }
     if (res.status === 402) {
-      // Out of free credits: keep the pages already read and say where it stopped.
+      // Out of free credits: show the Upgrade modal, keep the pages already read and say where it stopped.
+      if (typeof openPaywall === 'function') openPaywall();
       const reason = data.error || 'AI credits ran out.';
       if (pages.length === 0) throw new Error(reason);
       pages.push({
@@ -12022,6 +12476,8 @@ initIndexedDB()
   .catch(() => {})
   .finally(() => {
     renderPage(0);
+    // Seed in the background so a slow IndexedDB open never delays the first page paint.
+    seedSampleDocumentIfNeeded().then(() => renderContinueReading()).catch(() => {});
     checkShareHandoff();
     checkSharedStudyPack();
     captureReferralCode();
@@ -12087,11 +12543,11 @@ async function confirmCheckoutReturn() {
   while (Date.now() < deadline) {
     const { data: profile } = await supabaseClient
       .from('profiles')
-      .select('tier, pro_tier, pro_expires_at')
+      .select('tier, pro_expires_at')
       .eq('id', session.user.id)
       .maybeSingle();
     if (profile && isProActiveClient(profile)) {
-      const name = planTierName(profile.pro_tier, PLAN_ALLOWANCES[profile.pro_tier]?.name || 'Pro');
+      const name = PRICING.pro.name;
       const until = new Date(profile.pro_expires_at)
         .toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
       showToast(`✅ Payment confirmed — you are on ${name} until ${until}.`);

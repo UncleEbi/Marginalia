@@ -203,7 +203,7 @@ test('openProfileModal falls back gracefully when topup columns are missing', as
 
   assert.ok(queryCount >= 2, 'second fallback query was executed after column error');
   assert.equal(dom.window.document.getElementById('profileModalTier').textContent, '⚡ Free Trial Account');
-  assert.equal(dom.window.document.getElementById('profileNeuralCount').textContent, '3,500 / 5,000 Chars');
+  assert.equal(dom.window.document.getElementById('profileNeuralCount').textContent, '3,500 / 15,000 trial chars left');
 });
 
 // --- OFFLINE WRITE QUEUE ---

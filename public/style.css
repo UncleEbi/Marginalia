@@ -422,6 +422,21 @@ header {
   box-shadow: 0 0 0 1px var(--accent);
 }
 
+.engine-tab .ui-icon { vertical-align: -0.15em; margin-right: 0.2rem; }
+
+.engine-badge {
+  display: inline-block;
+  margin-left: 0.25rem;
+  padding: 0.05rem 0.35rem;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  vertical-align: 1px;
+}
+
 .settings-sub-bar {
   display: flex;
   align-items: center;
@@ -1467,6 +1482,207 @@ button:not(:disabled):not(.player-btn-main):active {
 
 .pro-plan-option.featured {
   border-color: var(--accent);
+}
+
+/* Currency toggle shared by the profile and Upgrade dialogs. */
+.currency-toggle {
+  display: inline-flex;
+  align-self: flex-start;
+  gap: 0.2rem;
+  padding: 0.18rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-main);
+}
+.currency-toggle-btn {
+  border: none;
+  border-radius: 999px;
+  padding: 0.28rem 0.7rem;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.currency-toggle-btn.active {
+  background: var(--accent);
+  color: var(--btn-text, #fff);
+}
+
+.paywall-quota-summary {
+  margin: 0.55rem 0 0.6rem;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: var(--text-main);
+}
+
+.paywall-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.paywall-controls .pro-term-row {
+  flex: 1;
+  min-width: 190px;
+}
+
+.pro-term-row {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.save-badge {
+  display: inline-block;
+  margin-left: 0.25rem;
+  padding: 0.05rem 0.35rem;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.18);
+  color: #10b981;
+  font-size: 0.68rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.pricing-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.6rem;
+  align-items: stretch;
+}
+
+.pricing-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.75rem;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-main);
+  color: var(--text-main);
+  min-width: 0;
+}
+
+.pricing-card.pro-card {
+  border-color: var(--accent);
+  background: linear-gradient(160deg, rgba(56,189,248,0.08), rgba(168,85,247,0.08));
+}
+
+.pricing-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+  font-size: 0.86rem;
+  font-weight: 700;
+}
+
+.pricing-card-price {
+  font-size: 1.05rem;
+  font-weight: 800;
+  line-height: 1.25;
+}
+
+.pricing-card-sub {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.pricing-features {
+  list-style: none;
+  margin: 0.2rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.32rem;
+  font-size: 0.73rem;
+  line-height: 1.35;
+}
+
+.pricing-features li {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.45rem;
+  border-top: 1px dashed var(--border);
+  padding-top: 0.32rem;
+}
+
+.pricing-features li:first-child { border-top: none; padding-top: 0; }
+
+.pricing-feature-name { color: var(--text-muted); }
+.pricing-feature-value { text-align: right; font-weight: 600; }
+
+.pricing-current-quota {
+  margin-top: auto;
+  padding-top: 0.35rem;
+  border-top: 1px solid var(--border);
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--accent);
+  line-height: 1.4;
+}
+
+.pricing-cta {
+  width: 100%;
+  padding: 0.6rem 0.75rem;
+  border: none;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--btn-text, #fff);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+@media (max-width: 540px) {
+  .pricing-cards { grid-template-columns: 1fr; }
+}
+.pro-term-btn {
+  flex: 1;
+  padding: 0.45rem 0.5rem;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-main);
+  color: var(--text-main);
+  font: inherit;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pro-term-btn.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* One-tap sample audio on My Shelf. */
+.sample-now-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  width: 100%;
+  margin: 0.55rem 0 0.15rem;
+  padding: 0.65rem 0.85rem;
+  border: none;
+  border-radius: 9px;
+  background: var(--accent);
+  color: var(--btn-text, #fff);
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.sample-now-btn:hover { filter: brightness(1.05); }
+.sample-now-sub {
+  margin-bottom: 0.55rem;
+  text-align: center;
+  font-size: 0.72rem;
+  color: var(--text-muted);
 }
 
 .pro-plan-label {

@@ -24,6 +24,8 @@
 // A counter store that cannot be reached is a policy decision per tier:
 //   - content tiers (tts, summarize, webhook) fail open and log, because a reader losing a
 //     narration is worse than an unthrottled minute, and the work is billed per call anyway;
+//   - guest_summary fails closed with 503 RATE_LIMIT_UNAVAILABLE, because its single counter is
+//     the only thing stopping an anonymous caller from spending host-funded AI credits without limit;
 //   - auth_sensitive fails closed with 503 RATE_LIMIT_UNAVAILABLE, because sign-in is the one
 //     endpoint where "no limit" means "unlimited password guesses". Sign-in staying down while the
 //     store is broken is the safe direction for that trade.
@@ -43,6 +45,11 @@ export const TIERS = {
     user: { limit: 5, windowSeconds: 60 },
     ip: { limit: 20, windowSeconds: 60 },
     byok: { limit: 20, windowSeconds: 60 }
+  },
+  // One host-funded guest preview summary per IP. The long window keeps the allowance real when a
+  // reader clears browser storage (the client counter is only UX), since the guest has no account.
+  guest_summary: {
+    ip: { limit: 1, windowSeconds: 365 * 24 * 60 * 60 }
   },
   // Login, signup and password reset. The email ceiling is the real protection against
   // credential stuffing; the ip ceiling is loose enough for a campus NAT.

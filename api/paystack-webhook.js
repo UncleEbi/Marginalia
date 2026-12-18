@@ -14,6 +14,7 @@ import crypto from 'crypto';
 import net from 'node:net';
 import { createClient } from '@supabase/supabase-js';
 import { getPlan, evaluateChargeEvent, nextProExpiry, PRO_PERIOD_DAYS } from '../lib/pro-plan.js';
+import { PRO_NEURAL_CHARS, PRO_SUMMARY_CREDITS } from '../lib/pricing.js';
 import { REFILL_PACKS } from '../lib/refill-plans.js';
 import { enforceRateLimit, clientIp, normalizeIp } from './_lib/rate-limit.js';
 
@@ -77,8 +78,8 @@ export async function applyProUpgrade(db, { userId, reference, paidAt, durationD
 
     // One monthly allowance, refilled by the endpoints every PRO_PERIOD_DAYS while Pro lasts.
     const allowance = {
-      summary_credits_remaining: plan.summaryCredits,
-      neural_chars_remaining: plan.neuralChars,
+      summary_credits_remaining: PRO_SUMMARY_CREDITS,
+      neural_chars_remaining: PRO_NEURAL_CHARS,
       pro_quota_resets_at: new Date(paidAt + PRO_PERIOD_DAYS * 86400000).toISOString()
     };
 

@@ -1,31 +1,34 @@
 // api/paystack-init.js
 //
-// Checkout for both subscriptions and one-time refill packs. The SERVER owns every price and the
-// currency: the body may only name either a plan or a refill pack — an amount or a currency in the
-// body is ignored, so nobody can select the cheaper market by hand. The currency comes from the
-// visitor's country (Vercel's geo header), which means a Nigerian is offered the naira table and
-// everyone else the dollar table, never both at once.
+// Checkout for both subscriptions and one-time refill packs. The SERVER owns every price: the body
+// may name a plan or refill pack and an optional supported currency (NGN or USD), but never an
+// amount. The modal's currency toggle sends the selected currency so the fallback Paystack charge
+// matches the price the reader saw; without one, the visitor's country (Vercel's geo header) picks
+// the market. The server still looks up the price for that currency from its own plan table.
 //
 //   GET  -> 200 { currency, country, default_plan, usd_rate,
 //                 plans: [...subscription plans...],
-//                 refill_packs: [...packs for this currency...] }
+//                 refill_packs: [...packs for this currency...],
+//                 refill_packs_by_currency: { NGN: [...], USD: [...] } }
 //           No auth: the paywall uses it to show prices.
 //   POST -> 200 { authorization_url, type, plan|pack_id, amount, currency, days|neural_chars|ai_ops }
 //           headers: Authorization (Supabase session, required)
-//           body:    { plan?: string, pack_id?: string }
+//           body:    { plan?: string, pack_id?: string, currency?: 'NGN' | 'USD' }
 //             - plan: a subscription plan id; omits pack_id
 //             - pack_id: a refill pack id; omits plan
-//             - if both are missing, defaults to the default subscription plan
-//             - an unknown plan/pack is rejected
+//             - currency: optional; defaults to the country market when omitted
+//             - if both plan and pack_id are missing, defaults to the default subscription plan
+//             - an unknown plan/pack or unsupported currency is rejected
 //           email and user_id come from the verified session token, never from the body.
 import { createClient } from '@supabase/supabase-js';
 import {
-  PRO_PLANS, DEFAULT_PLAN_ID, getPlan, planAmount, planTierLabel, proPriceDisplay,
+  PRO_PLANS, DEFAULT_PLAN_ID, SUPPORTED_CURRENCIES, getPlan, planAmount, planTierLabel, proPriceDisplay,
   proUsdEquivalentDisplay, NGN_PER_USD, currencyForCountry
 } from '../lib/pro-plan.js';
 import {
   REFILL_PACKS, refillAmountDisplay, refillPacksFor
 } from '../lib/refill-plans.js';
+import { PRICING, checkoutUrls } from '../lib/pricing.js';
 import { supabaseConfig } from './_lib/supabase.js';
 import { appOrigin } from './_lib/app-origin.js';
 
@@ -45,7 +48,7 @@ function planList(currency) {
       // Which tier this row buys and what it grants for the whole term, so the paywall can say
       // what the money gets without duplicating the allowances in the client.
       tier: p.tier,
-      // Named for this market: "Student Pass" in Nigeria, "Reader" on the dollar table.
+      // Both markets sell the same Marginalia Pro plan.
       tier_label: planTierLabel(p, currency),
       label: p.label,
       note: p.note,
@@ -73,31 +76,47 @@ function refillList(currency) {
 }
 
 export default async function handler(req, res) {
-  // The same detection on GET and POST, so the price shown is the price charged.
   const country = countryFromRequest(req);
-  const currency = currencyForCountry(country);
-  if (!country) {
+  const marketCurrency = currencyForCountry(country);
+  if (!country && req.method === 'GET') {
     // Local dev has no geo headers (expected). In production this means the deployment is behind a
     // proxy or the header was stripped — and then everyone is quietly charged the home-market
     // price, so say it out loud instead of letting it pass as normal.
-    console.warn('paystack-init: no geo country header, falling back to ' + currency + '.');
+    console.warn('paystack-init: no geo country header, falling back to ' + marketCurrency + '.');
   }
 
   if (req.method === 'GET') {
     // Price display for the UI. Works without Paystack configured so the paywall can still be read.
     return res.status(200).json({
-      currency,
+      currency: marketCurrency,
       country: country || null,
       default_plan: DEFAULT_PLAN_ID,
       usd_rate: NGN_PER_USD, // the rate the amount_usd_display estimates use
-      plans: planList(currency),
-      refill_packs: refillList(currency)
+      plans: planList(marketCurrency),
+      refill_packs: refillList(marketCurrency),
+      refill_packs_by_currency: Object.fromEntries(
+        SUPPORTED_CURRENCIES.map((code) => [code, refillList(code)])
+      ),
+      pricing: PRICING,
+      checkout_urls: checkoutUrls()
     });
   }
 
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'GET, POST');
     return res.status(405).json({ error: 'Method not allowed' });
+  }
+
+  // The modal's selected currency wins over the visitor's country so the fallback Paystack charge
+  // matches the price shown. Only the two supported currencies are accepted; the amount still comes
+  // from the server-owned plan or pack table below.
+  let currency = marketCurrency;
+  if (req.body?.currency != null && req.body.currency !== '') {
+    const requestedCurrency = String(req.body.currency).trim().toUpperCase();
+    if (!SUPPORTED_CURRENCIES.includes(requestedCurrency)) {
+      return res.status(400).json({ error: `Unsupported currency: ${String(req.body.currency).slice(0, 12)}` });
+    }
+    currency = requestedCurrency;
   }
 
   const secretKey = process.env.PAYSTACK_SECRET_KEY;
