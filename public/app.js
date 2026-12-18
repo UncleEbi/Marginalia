@@ -127,6 +127,46 @@ document.querySelectorAll('.modal-overlay').forEach(modal => {
   });
 });
 
+// --- CENTRALIZED MODAL / DRAWER STACK + SCROLL LOCK ---
+let documentLoadToken = 0;
+let profileLoadToken = 0;
+let summaryLoadToken = 0;
+
+
+function visibleModalOverlays() {
+  return Array.from(document.querySelectorAll('.modal-overlay')).filter(m => m.style.display === 'flex' || m.style.display === 'block');
+}
+function syncBodyScrollLock() {
+  let drawerOpen = false;
+  try { drawerOpen = (typeof isDrawerOpen === 'function') && isDrawerOpen(); } catch { drawerOpen = false; }
+  let pdfDrawerOpen = false;
+  try { pdfDrawerOpen = (typeof pageViewDrawer !== 'undefined') && pageViewDrawer && pageViewDrawer.style.display !== 'none'; } catch { pdfDrawerOpen = false; }
+  let companionOpen = false;
+  try { companionOpen = (typeof isCompanionOpen === 'function') && isCompanionOpen(); } catch { companionOpen = false; }
+  const locked = visibleModalOverlays().length > 0 || drawerOpen || pdfDrawerOpen || companionOpen;
+  document.body.style.overflow = locked ? 'hidden' : '';
+}
+const _overlayLockObserver = new MutationObserver(syncBodyScrollLock);
+document.querySelectorAll('.modal-overlay').forEach(m => _overlayLockObserver.observe(m, { attributes: true }));
+const _sideDrawerEl = document.getElementById('sideDrawer');
+if (_sideDrawerEl) _overlayLockObserver.observe(_sideDrawerEl, { attributes: true });
+const _pageViewDrawerEl = document.getElementById('pageViewDrawer');
+if (_pageViewDrawerEl) _overlayLockObserver.observe(_pageViewDrawerEl, { attributes: true });
+const _companionDrawerEl = document.getElementById('companionDrawer');
+if (_companionDrawerEl) _overlayLockObserver.observe(_companionDrawerEl, { attributes: true });
+
+// Capture phase runs before the per-modal Escape handlers registered later in the file, so the
+// topmost overlay always wins and the older handlers become no-ops for already-closed modals.
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  const top = visibleModalOverlays().pop();
+  if (top) { top.style.display = 'none'; e.stopImmediatePropagation(); return; }
+  if (typeof isDrawerOpen === 'function' && isDrawerOpen()) { closeDrawer(); e.stopImmediatePropagation(); return; }
+  if (typeof isCompanionOpen === 'function' && isCompanionOpen()) { closeCompanionDrawer(); e.stopImmediatePropagation(); }
+}, true);
+syncBodyScrollLock();
+
+
 // --- MODAL FOCUS CONTAINMENT ---
 // Modal overlays are opened from ~18 call sites, each toggling its own display. Instead of threading
 // a focus manager through every one, a single observer watches the overlays: when one becomes visible
@@ -1075,7 +1115,8 @@ async function pullCloudProgress(client, userId) {
 // updated_at — which the user_books trigger sets from the server clock, so two devices compare one
 // authority instead of their own clocks. Without that migration installed the returned value is
 // just the timestamp this client sent, and nothing changes.
-async function pushLocalProgressToCloud(client, userId, rows) {
+async function pushLocalProgressToCloud(client, userId, rows, options) {
+  options = options || {};
   if (!client || !userId || !Array.isArray(rows) || rows.length === 0) return { ok: false, stamped: [] };
   try {
     const { data, error } = await client
@@ -1084,12 +1125,16 @@ async function pushLocalProgressToCloud(client, userId, rows) {
       .select('title, updated_at');
     if (error) {
       console.warn('Progress push failed:', error.message || error);
-      return { ok: false, stamped: [] };
+      const result = { ok: false, stamped: [] };
+      if (options && options.includeError) result.error = error;
+      return result;
     }
     return { ok: true, stamped: Array.isArray(data) ? data : [] };
   } catch (err) {
     console.warn('Progress push failed:', err);
-    return { ok: false, stamped: [] };
+    const result = { ok: false, stamped: [] };
+    if (options && options.includeError) result.error = err;
+    return result;
   }
 }
 
@@ -1174,17 +1219,26 @@ async function restoreProgressFromCloud() {
     if (!localBooks.length) return { adopted: 0, uploaded: 0 };
 
     const rows = await pullCloudProgress(supabaseClient, user.id);
-    const { adopt, upload } = mergeCloudProgress(localBooks, rows);
+    const plan = mergeCloudProgress(localBooks, rows);
 
-    const adopted = await applyCloudProgressToDB(adopt);
-    const push = upload.length > 0
-      ? await pushLocalProgressToCloud(supabaseClient, user.id, upload)
-      : { ok: false, stamped: [] };
+    const adopted = await applyCloudProgressToDB(plan.adopt);
+    const push = plan.upload.length > 0
+      ? await pushLocalProgressToCloud(supabaseClient, user.id, plan.upload, { includeError: true })
+      : { ok: true, stamped: [] };
+
     // Uploads made here are confirmed too, so anything they covered stops being owed.
-    if (push.ok) await clearPendingProgress(upload, push.stamped);
-    return { adopted, uploaded: push.ok ? upload.length : 0 };
+    if (push.ok) {
+      await clearPendingProgress(plan.upload, push.stamped);
+      reportProgressSync({ pulled: adopted, pushed: plan.upload.length, pending: 0, error: '' });
+    } else {
+      const message = String((push.error && push.error.message) || push.error || 'Progress sync failed');
+      reportProgressSync({ pulled: adopted, pushed: 0, pending: plan.upload.length, error: message });
+      if (/migration|constraint|foreign key/i.test(message)) announceSyncFailure('Progress sync paused (' + message + ').');
+    }
+    return { adopted, uploaded: push.ok ? plan.upload.length : 0 };
   } catch (err) {
     console.warn('Progress sync skipped:', err);
+    reportProgressSync({ pulled: 0, pushed: 0, pending: 0, error: String(err && err.message ? err.message : err) });
     return { adopted: 0, uploaded: 0 };
   }
 }
@@ -1295,11 +1349,17 @@ async function flushPendingProgress() {
     if (!user || !user.id) return 0;
     const rows = selectPendingProgress(await getAllBooksFromShelf());
     if (!rows.length) return 0;
-    const push = await pushLocalProgressToCloud(supabaseClient, user.id, rows);
+    const push = await pushLocalProgressToCloud(supabaseClient, user.id, rows, { includeError: true });
+    if (!push.ok) {
+      const message = String((push.error && push.error.message) || push.error || 'Progress sync failed');
+      reportProgressSync({ pulled: 0, pushed: 0, pending: rows.length, error: message });
+    }
     if (!push.ok) return 0;
     await clearPendingProgress(rows, push.stamped);
+    reportProgressSync({ pulled: 0, pushed: rows.length, pending: 0, error: '' });
     return rows.length;
   } catch (err) {
+    reportProgressSync({ pulled: 0, pushed: 0, pending: 0, error: String(err && err.message ? err.message : err) });
     return 0;
   }
 }
@@ -2301,6 +2361,9 @@ async function refreshProPriceLabels() {
 
 async function openPaywall() {
   paywallModal.style.display = 'flex';
+  const status = document.getElementById('paywallStatus');
+  const user = await getSignedInUser();
+  if (status) status.textContent = user ? '' : 'Sign in to upgrade and link your Pro plan to your account.';
   renderPaywallPricing(); // immediate and offline-safe, with exact Free vs Pro quotas
   fetchProPlans().then(() => {
     if (paywallModal && paywallModal.style.display === 'flex') renderPaywallPricing();
@@ -2477,6 +2540,7 @@ const SYNC_BATCH_SIZE = 400;
 const syncHealth = {
   annotations: { pulled: 0, pushed: 0, pending: 0, error: '', conflicts: 0, needsMigration: false },
   vocabulary: { pulled: 0, pushed: 0, pending: 0, error: '' },
+  progress: { pulled: 0, pushed: 0, pending: 0, error: '' },
   lastSyncAt: 0
 };
 
@@ -2875,6 +2939,13 @@ function relativeSyncTime(at) {
   return Math.round(seconds / 86400) + 'd ago';
 }
 
+function reportProgressSync(result) {
+  if (!syncHealth.progress) return;
+  Object.assign(syncHealth.progress, result || {});
+  if (!syncHealth.progress.error) syncHealth.lastSyncAt = Date.now();
+  renderSyncHealth();
+}
+
 function reportSync(kind, result) {
   if (!syncHealth[kind]) return;
   syncHealth[kind].needsMigration = Boolean(result && result.needsMigration);
@@ -2886,8 +2957,8 @@ function reportSync(kind, result) {
 function renderSyncHealth() {
   const note = document.getElementById('syncHealthNote');
   if (!note) return;
-  const pending = syncHealth.annotations.pending + syncHealth.vocabulary.pending;
-  const error = syncHealth.annotations.error || syncHealth.vocabulary.error;
+  const pending = syncHealth.annotations.pending + syncHealth.vocabulary.pending + syncHealth.progress.pending;
+  const error = syncHealth.annotations.error || syncHealth.vocabulary.error || syncHealth.progress.error;
   let text;
   if (!activeSyncOwnerId) {
     text = 'Notes and words stay on this device.';
@@ -3367,6 +3438,8 @@ const profileByokStatus = document.getElementById('profileByokStatus');
 const profileOpenOptionsBtn = document.getElementById('profileOpenOptionsBtn');
 const profileUpgradeBtn = document.getElementById('profileUpgradeBtn');
 const profileSignOutBtn = document.getElementById('profileSignOutBtn');
+const profileRetryBtn = document.getElementById('profileRetryBtn');
+const showProfileRetry = (show) => { if (profileRetryBtn) profileRetryBtn.style.display = show ? '' : 'none'; };
 
 // Auth Elements
 const authModal = document.getElementById('authModal');
@@ -6223,11 +6296,12 @@ function resetProfileModalPlaceholders() {
   profileModalAvatar.textContent = '';
   profileModalEmail.textContent = '';
   profileModalTier.textContent = '';
-  profileNeuralCount.textContent = '—';
+  profileNeuralCount.textContent = '';
   profileNeuralProgress.style.width = '0%';
-  profileSummaryCount.textContent = '—';
+  profileSummaryCount.textContent = '';
   if (profileRefillNote) profileRefillNote.style.display = 'none';
-  profileByokStatus.textContent = '—';
+  profileByokStatus.textContent = '';
+  showProfileRetry(false);
   profileByokStatus.style.color = 'var(--text-muted)';
   if (profileRefillBalance) {
     profileRefillBalance.textContent = '';
@@ -6284,8 +6358,9 @@ async function openProfileModal() {
   profileModalAvatar.textContent = initial;
   profileModalEmail.textContent = email;
   profileModalTier.textContent = 'Loading your account…';
-  profileNeuralCount.textContent = '—';
-  profileSummaryCount.textContent = '—';
+  profileNeuralCount.textContent = 'Loading…';
+  profileSummaryCount.textContent = 'Loading…';
+  showProfileRetry(false);
 
   // Settle within 8s even if the network stalls: never leave the window on "Loading…".
   const fetchProfile = async () => {
@@ -6326,9 +6401,10 @@ async function openProfileModal() {
     currentPlanIsPro = false;
     console.error('Failed to load profile details:', profileError);
     profileModalTier.textContent = "Couldn't load your account details";
-    profileNeuralCount.textContent = '—';
+    profileNeuralCount.textContent = 'Try again';
     profileNeuralProgress.style.width = '0%';
-    profileSummaryCount.textContent = '—';
+    profileSummaryCount.textContent = 'Try again';
+    showProfileRetry(true);
     profileRefillNote.style.display = 'none';
     const keys = hasAnyByokKey();
     profileByokStatus.textContent = keys ? 'Active (Keys Configured)' : 'None Added';
@@ -6404,6 +6480,7 @@ async function openProfileModal() {
     profileByokStatus.textContent = "None Added";
     profileByokStatus.style.color = "var(--text-muted)";
   }
+  showProfileRetry(false);
 
   profileModal.style.display = 'flex';
 }
@@ -6437,6 +6514,8 @@ profileUpgradeBtn.addEventListener('click', () => {
 document.querySelectorAll('.currency-toggle-btn').forEach((btn) => {
   btn.addEventListener('click', () => setProCurrency(btn.dataset.currency));
 });
+
+if (profileRetryBtn) profileRetryBtn.addEventListener('click', () => openProfileModal());
 
 profileSignOutBtn.addEventListener('click', async () => {
   if (confirm("Are you sure you want to sign out of your account?")) {
@@ -7094,8 +7173,10 @@ summarizeBtn.addEventListener('click', async () => {
         const { data: { session } } = await supabaseClient.auth.getSession();
         if (session) {
           signedIn = true;
-          const { data: profile } = await supabaseClient.from('profiles').select('summary_credits_remaining, tier, pro_expires_at').eq('id', session.user.id).maybeSingle();
-          if (profile) {
+          const { data: profile, error: profileError } = await supabaseClient.from('profiles').select('summary_credits_remaining, tier, pro_expires_at').eq('id', session.user.id).maybeSingle();
+          if (profileError || !profile) {
+            notice = "Couldn't load summary credits. Try again.";
+          } else {
             const allowance = planAllowance(profile);
             currentPlanIsPro = Boolean(allowance);
             const remainingOps = profile.summary_credits_remaining ?? (allowance ? allowance.summaries : FREE_SUMMARY_CREDITS);
@@ -7109,7 +7190,9 @@ summarizeBtn.addEventListener('click', async () => {
             }
           }
         }
-      } catch (e) { }
+      } catch (e) {
+        notice = "Couldn't load summary credits. Try again.";
+      }
     }
     if (!signedIn) {
       const guest = await getGuestSummaryState();

@@ -527,7 +527,7 @@
           <div class="quota-meter-group">
             <div class="quota-meter-label-row">
               <span style="color:var(--text-muted); font-size:0.8rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-bolt"/></svg> Studio Cloud Voice Quota</span>
-              <strong style="color:var(--text-main); font-size:0.8rem;" id="profileNeuralCount">—</strong>
+              <strong style="color:var(--text-main); font-size:0.8rem;" id="profileNeuralCount"></strong>
             </div>
             <div class="quota-progress-track">
               <div class="quota-progress-fill" id="profileNeuralProgress" style="width: 0%;"></div>
@@ -538,7 +538,7 @@
           <div style="display:flex; justify-content:space-between; align-items:center; border-top:1px dashed var(--border); padding-top:0.6rem; font-size:0.82rem;">
             <span style="color:var(--text-muted);"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-sparkles"/></svg> AI Summaries & Vision:</span>
             <div style="text-align:right;">
-              <strong style="color:var(--accent);" id="profileSummaryCount">—</strong>
+              <strong style="color:var(--accent);" id="profileSummaryCount"></strong>
               <div id="profileRefillBalanceTopup" style="display:none; font-size:0.75rem; color:var(--accent);"></div>
             </div>
           </div>
@@ -548,7 +548,7 @@
 
           <div style="display:flex; justify-content:space-between; align-items:center; border-top:1px dashed var(--border); padding-top:0.6rem; font-size:0.82rem;">
             <span style="color:var(--text-muted);"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-key"/></svg> Custom API Key (BYOK):</span>
-            <strong id="profileByokStatus" style="color:var(--text-muted);">—</strong>
+            <strong id="profileByokStatus" style="color:var(--text-muted);"></strong>
           </div>
         </div>
 
@@ -570,7 +570,8 @@
         </div>
       </div>
 
-      <div class="modal-footer-bar" style="margin-top:0.2rem; display:flex; justify-content:space-between;">
+      <div class="modal-footer-bar" style="margin-top:0.2rem; display:flex; justify-content:space-between; gap:0.5rem;">
+        <button id="profileRetryBtn" style="display:none; padding:0.45rem 0.85rem; border-radius:6px; background:var(--accent); color:#fff; border:none; font-size:0.82rem; font-weight:600; cursor:pointer;">Retry</button>
         <button id="profileSignOutBtn" style="padding:0.45rem 0.85rem; border-radius:6px; background:rgba(239,68,68,0.12); color:#ef4444; border:1px solid rgba(239,68,68,0.25); font-size:0.82rem; font-weight:600; cursor:pointer;">Sign Out</button>
         <button data-close="profileModal" style="padding:0.45rem 1rem; border-radius:6px; background:var(--bg-main); color:var(--text-main); border:1px solid var(--border); font-size:0.82rem; cursor:pointer;">Done</button>
       </div>
@@ -1066,6 +1067,7 @@
         <div id="paywallBillingToggle" class="pro-term-row" role="group" aria-label="Billing term"></div>
       </div>
       <div id="paywallQuotaSummary" class="paywall-quota-summary"></div>
+      <div id="paywallStatus" style="font-size:0.8rem; color:var(--text-muted); margin:0 0 0.6rem;"></div>
       <div id="proPriceHeadline" class="pro-price-headline"></div>
       <div id="proPlanList" class="pro-plan-list"></div>
       <p id="paywallByokNote" style="font-size:0.75rem; color:var(--text-muted); line-height:1.45; margin:0.2rem 0 0.6rem;">
