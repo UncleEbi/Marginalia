@@ -28,39 +28,88 @@ const SUPABASE_PROJECT_URL = "https://nnxphilhkhvwnitxvzdi.supabase.co";
 const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im5ueHBoaWxoa2h2d25pdHh2emRpIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTA5NzQzMDYsImV4cCI6MjEwNjU1MDMwNn0.LQetUHa6Os7UJl2NxvAph58vrvWNWbF_kcL9R2l-o3Y";
 
 let supabaseClient = null;
-if (SUPABASE_PROJECT_URL && !SUPABASE_PROJECT_URL.includes("your-project")) {
-  try {
-    supabaseClient = supabase.createClient(SUPABASE_PROJECT_URL, SUPABASE_ANON_KEY, {
-      auth: {
-        persistSession: true,
-        autoRefreshToken: true,
-        detectSessionInUrl: true,
-        storage: window.localStorage
-      }
-    });
-  } catch (err) {
-    console.warn("Supabase init error:", err);
-  }
-  // Keep the UI in sync with sign-in, sign-out and token refresh so a previous account's data,
-  // quotas or cached token never linger after the session changes.
-  try {
-    if (supabaseClient && supabaseClient.auth && typeof supabaseClient.auth.onAuthStateChange === 'function') {
-      supabaseClient.auth.onAuthStateChange((event, session) => {
-        if (event === 'SIGNED_OUT' || !session) {
-          localStorage.removeItem('marginalia_auth_token');
-          localStorage.removeItem('marginalia_auth_user');
-          try { setSyncOwner(''); } catch (e) { }
-          try { resetProfileModalPlaceholders(); } catch (e) { }
-          try { updateAuthBadge(); } catch (e) { }
-          try { renderSyncHealth(); } catch (e) { }
-        } else if (session && session.access_token) {
-          localStorage.setItem('marginalia_auth_token', session.access_token);
-          try { updateAuthBadge(); } catch (e) { }
-        }
-      });
+let supabaseLoadPromise = null;
+
+function loadScriptOnce(src, integrity) {
+  return new Promise((resolve, reject) => {
+    const existing = document.querySelector('script[src="' + src + '"]');
+    if (existing) {
+      if (existing.dataset.loaded === '1') { resolve(); return; }
+      existing.addEventListener('load', () => resolve(), { once: true });
+      existing.addEventListener('error', reject, { once: true });
+      return;
     }
-  } catch (e) { }
+    const s = document.createElement('script');
+    s.src = src;
+    if (integrity) s.integrity = integrity;
+    s.crossOrigin = 'anonymous';
+    s.onload = () => { s.dataset.loaded = '1'; resolve(); };
+    s.onerror = reject;
+    document.head.appendChild(s);
+  });
 }
+
+async function ensureSupabaseClient() {
+  if (supabaseClient) return supabaseClient;
+  // If Supabase is already present (tests or a cached load), init synchronously so callers see it.
+  if (typeof supabase !== 'undefined' && !supabaseLoadPromise) {
+    try {
+      supabaseClient = supabase.createClient(SUPABASE_PROJECT_URL, SUPABASE_ANON_KEY, {
+        auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, storage: window.localStorage }
+      });
+      if (supabaseClient && supabaseClient.auth && typeof supabaseClient.auth.onAuthStateChange === 'function') {
+        supabaseClient.auth.onAuthStateChange((event, session) => {
+          if (event === 'SIGNED_OUT' || !session) {
+            localStorage.removeItem('marginalia_auth_token');
+            localStorage.removeItem('marginalia_auth_user');
+            try { setSyncOwner(''); } catch (e) { }
+            try { resetProfileModalPlaceholders(); } catch (e) { }
+            try { updateAuthBadge(); } catch (e) { }
+            try { renderSyncHealth(); } catch (e) { }
+          } else if (session && session.access_token) {
+            localStorage.setItem('marginalia_auth_token', session.access_token);
+            try { updateAuthBadge(); } catch (e) { }
+          }
+        });
+      }
+    } catch (err) {
+      console.warn('Supabase init error:', err);
+    }
+    return supabaseClient;
+  }
+  if (supabaseLoadPromise) return supabaseLoadPromise;
+  if (!SUPABASE_PROJECT_URL || SUPABASE_PROJECT_URL.includes('your-project')) return null;
+  supabaseLoadPromise = (async () => {
+    try {
+      if (typeof supabase === 'undefined') await loadScriptOnce('vendor/supabase.js');
+      supabaseClient = supabase.createClient(SUPABASE_PROJECT_URL, SUPABASE_ANON_KEY, {
+        auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, storage: window.localStorage }
+      });
+      if (supabaseClient && supabaseClient.auth && typeof supabaseClient.auth.onAuthStateChange === 'function') {
+        supabaseClient.auth.onAuthStateChange((event, session) => {
+          if (event === 'SIGNED_OUT' || !session) {
+            localStorage.removeItem('marginalia_auth_token');
+            localStorage.removeItem('marginalia_auth_user');
+            try { setSyncOwner(''); } catch (e) { }
+            try { resetProfileModalPlaceholders(); } catch (e) { }
+            try { updateAuthBadge(); } catch (e) { }
+            try { renderSyncHealth(); } catch (e) { }
+          } else if (session && session.access_token) {
+            localStorage.setItem('marginalia_auth_token', session.access_token);
+            try { updateAuthBadge(); } catch (e) { }
+          }
+        });
+      }
+    } catch (err) {
+      console.warn('Supabase init error:', err);
+    }
+    return supabaseClient;
+  })();
+  return supabaseLoadPromise;
+}
+
+// Load Supabase in the background so render is not blocked.
+ensureSupabaseClient().catch(() => {});
 
 // --- VISION IMAGE CAP ---
 // Mirrors MAX_IMAGE_BASE64_CHARS in api/_lib/image-payload.js. Checked here first so a rendered page
@@ -12693,9 +12742,15 @@ async function processUploadedDocument(file) {
   const lowerName = (file.name || "").toLowerCase();
 
   if (isZip || lowerName.endsWith('.epub') || lowerName.endsWith('.docx')) {
+    if (typeof JSZip === 'undefined') {
+      await loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js', 'sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG');
+    }
     const zip = await JSZip.loadAsync(buffer);
 
     if (zip.files['word/document.xml']) {
+      if (typeof mammoth === 'undefined') {
+        await loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js', 'sha384-nFoSjZIoH3CCp8W639jJyQkuPHinJ2NHe7on1xvlUA7SuGfJAfvMldrsoAVm6ECz');
+      }
       if (typeof mammoth === 'undefined') throw new Error("Word reader engine is still loading. Please try again.");
       const res = await mammoth.convertToHtml(
         { arrayBuffer: buffer },

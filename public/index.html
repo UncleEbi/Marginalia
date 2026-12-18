@@ -116,15 +116,7 @@
   <!-- Stylesheet -->
   <link rel="stylesheet" href="style.css" />
 
-  <!-- Client-Side Document Parsers (mammoth and JSZip still publish classic UMD builds) -->
-  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"
-          integrity="sha384-nFoSjZIoH3CCp8W639jJyQkuPHinJ2NHe7on1xvlUA7SuGfJAfvMldrsoAVm6ECz"
-          crossorigin="anonymous"></script>
-  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"
-          integrity="sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG"
-          crossorigin="anonymous"></script>
-  <!-- Supabase Client -->
-  <script defer src="vendor/supabase.js"></script>
+  <!-- Client-Side Document Parsers and Supabase are loaded on demand by app.js. -->
 
   <!-- PDF.js v4+ ships ES modules only (the old pdf.min.js UMD build is gone), so it is imported
        in the module script below and handed to the classic app.js through window.pdfjsLib /
