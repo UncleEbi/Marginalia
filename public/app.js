@@ -1967,7 +1967,8 @@ async function importLibraryBackup(file) {
     }
 
     if (!parsed.payload.books.length && !parsed.payload.bookmarks.length
-      && !parsed.payload.annotations.length && !parsed.payload.vocabulary.length) {
+      && !parsed.payload.annotations.length && !parsed.payload.vocabulary.length
+      && !parsed.payload.readingInsights) {
       showToast('That backup has no books, bookmarks, notes or words in it.');
       return;
     }
@@ -5647,7 +5648,7 @@ async function openStudyQuizModal() {
   if (!modal) return;
   const vocab = await getVocabFromDB();
   const clean = (vocab || []).filter((v) => !v.conflictOf && v.word && v.definition);
-  const defs = clean.map((v) => v.definition);
+  const defs = [...new Set(clean.map((v) => v.definition))];
   studyQuizQuestions = clean.map((v) => {
     const distractors = defs.filter((d) => d !== v.definition).sort(() => Math.random() - 0.5).slice(0, 3);
     const options = [v.definition, ...distractors].sort(() => Math.random() - 0.5);
