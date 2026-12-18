@@ -555,6 +555,11 @@
         <div class="profile-quota-box" style="margin-top:0.25rem;">
           <div style="font-size:0.8rem; font-weight:600; color:var(--text-main); margin-bottom:0.4rem;">Reading insights</div>
           <div id="readingInsightsText" style="font-size:0.78rem; color:var(--text-muted); line-height:1.5;">No reading recorded yet.</div>
+          <div style="display:flex; align-items:center; gap:0.5rem; margin-top:0.5rem;">
+            <label for="readingGoalInput" style="font-size:0.75rem; color:var(--text-muted);">Daily goal (min)</label>
+            <input id="readingGoalInput" type="number" min="1" max="600" style="width:4rem; padding:0.2rem; border-radius:6px; border:1px solid var(--border); background:var(--bg-main); color:var(--text-main); font-size:0.78rem;" />
+          </div>
+          <div id="readingInsightsHistory" style="display:flex; gap:0.25rem; align-items:flex-end; margin-top:0.6rem; height:48px;"></div>
         </div>
 
         <div style="display:flex; flex-direction:column; gap:0.5rem; margin-top:0.25rem;">
@@ -572,6 +577,9 @@
           <div id="profileByokNote" style="font-size:0.72rem; color:var(--text-muted); text-align:center; line-height:1.4;">
             BYOK (Bring Your Own Key) is supported and free — add your key in Options.
           </div>
+          <button id="signOutEverywhereBtn" style="width:100%; padding:0.5rem; border-radius:8px; border:1px solid var(--border); background:var(--bg-main); color:var(--text-main); font-size:0.8rem; cursor:pointer;">
+            Sign out on all devices
+          </button>
         </div>
       </div>
 

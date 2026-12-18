@@ -4797,6 +4797,14 @@ function recordReadingPage() {
   }
   saveReadingInsights(data);
 }
+function getReadingGoal() {
+  const v = parseInt(localStorage.getItem('marginalia_reading_goal') || '20', 10);
+  return Number.isFinite(v) && v > 0 ? v : 20;
+}
+function setReadingGoal(v) {
+  const n = parseInt(v, 10);
+  if (Number.isFinite(n) && n > 0) localStorage.setItem('marginalia_reading_goal', String(n));
+}
 function updateReadingInsightsUI() {
   const el = document.getElementById('readingInsightsText');
   if (!el) return;
@@ -4804,10 +4812,38 @@ function updateReadingInsightsUI() {
   const key = new Date().toISOString().slice(0, 10);
   const today = data.days[key] || { minutes: 0, pages: 0 };
   const totalMinutes = Object.values(data.days).reduce((sum, d) => sum + (Number(d && d.minutes) || 0), 0);
-  el.textContent = `Today: ${today.minutes} min, ${today.pages} pages. Completed books: ${data.completed || 0}. All-time: ${totalMinutes} min.`;
+  const goal = getReadingGoal();
+  el.textContent = `Today: ${today.minutes}/${goal} min, ${today.pages} pages. Completed books: ${data.completed || 0}. All-time: ${totalMinutes} min.`;
+  const input = document.getElementById('readingGoalInput');
+  if (input && document.activeElement !== input) input.value = goal;
+  const history = document.getElementById('readingInsightsHistory');
+  if (history) {
+    history.innerHTML = '';
+    const days = [];
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(); d.setDate(d.getDate() - i);
+      const k = d.toISOString().slice(0, 10);
+      days.push({ k, minutes: (data.days[k] && data.days[k].minutes) || 0 });
+    }
+    const max = Math.max(goal, ...days.map((d) => d.minutes), 1);
+    days.forEach((d) => {
+      const bar = document.createElement('div');
+      bar.style.flex = '1';
+      bar.style.height = Math.max(2, (d.minutes / max) * 44) + 'px';
+      bar.style.background = d.minutes >= goal ? 'var(--accent)' : 'var(--border)';
+      bar.style.borderRadius = '3px';
+      bar.title = `${d.k}: ${d.minutes} min`;
+      history.appendChild(bar);
+    });
+  }
 }
 
 setInterval(() => { recordReadingMinute(); updateReadingInsightsUI(); }, 60000);
+
+const readingGoalInput = document.getElementById('readingGoalInput');
+if (readingGoalInput) {
+  readingGoalInput.addEventListener('change', () => { setReadingGoal(readingGoalInput.value); updateReadingInsightsUI(); });
+}
 
 // The Android share sheet is invisible until someone uses it, so the drawer names it and the import
 // modal says it where files are chosen — but only where it can work: a share target needs the
@@ -6698,6 +6734,19 @@ profileUpgradeBtn.addEventListener('click', () => {
   closeModalById('profileModal');
   openPaywall();
 });
+
+const signOutEverywhereBtn = document.getElementById('signOutEverywhereBtn');
+if (signOutEverywhereBtn) {
+  signOutEverywhereBtn.addEventListener('click', async () => {
+    if (!confirm('Sign out on all devices?')) return;
+    try {
+      if (supabaseClient && supabaseClient.auth && typeof supabaseClient.auth.signOut === 'function') {
+        await supabaseClient.auth.signOut({ scope: 'global' });
+      }
+    } catch (e) { }
+    location.reload();
+  });
+}
 
 document.querySelectorAll('.currency-toggle-btn').forEach((btn) => {
   btn.addEventListener('click', () => setProCurrency(btn.dataset.currency));

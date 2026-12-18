@@ -2675,3 +2675,9 @@ body.pacing-ruler-active .sentence:hover {
     border-radius: 0;
   }
 }
+
+/* Accessibility: visible focus for keyboard users */
+:focus-visible {
+  outline: 2px solid var(--accent, #38bdf8);
+  outline-offset: 2px;
+}
