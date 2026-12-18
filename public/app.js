@@ -3458,6 +3458,7 @@ const authSignUpBtn = document.getElementById('authSignUpBtn');
 const authStatusAlert = document.getElementById('authStatusAlert');
 const turnstileWrap = document.getElementById('turnstileWrap');
 const turnstileWidgetEl = document.getElementById('turnstileWidget');
+const turnstileFallback = document.getElementById('turnstileFallback');
 const authLockoutNote = document.getElementById('authLockoutNote');
 const authResetBtn = document.getElementById('authResetBtn');
 
@@ -6662,8 +6663,13 @@ function renderTurnstileWidget() {
     action: 'auth',
     callback: (token) => { captchaToken = token || ''; },
     'expired-callback': () => { captchaToken = ''; },
-    'error-callback': () => { captchaToken = ''; }
+    'error-callback': () => {
+      captchaToken = '';
+      if (typeof turnstileFallback !== 'undefined' && turnstileFallback) turnstileFallback.style.display = '';
+      if (typeof showAuthAlert === 'function') showAuthAlert("The verification widget couldn't load. Check your connection or disable any blockers, then try again.", 'error');
+    }
   });
+  if (typeof turnstileFallback !== 'undefined' && turnstileFallback) turnstileFallback.style.display = 'none';
   return true;
 }
 
@@ -6672,15 +6678,29 @@ function showCaptchaChallenge() {
   if (!TURNSTILE_SITE_KEY || !turnstileWrap || !turnstileWidgetEl) return;
   captchaRequired = true;
   turnstileWrap.style.display = '';
+  if (typeof turnstileFallback !== 'undefined' && turnstileFallback) turnstileFallback.style.display = 'none';
+
+  if (!(typeof window !== 'undefined' && window.turnstile)) {
+    if (typeof turnstileFallback !== 'undefined' && turnstileFallback) turnstileFallback.style.display = '';
+    if (typeof showAuthAlert === 'function') showAuthAlert("The verification widget couldn't load. Check your connection or disable any blockers, then try again.", 'error');
+  }
 
   if (renderTurnstileWidget() || turnstileWaitTimer) return;
 
   let attempts = 0;
   turnstileWaitTimer = setInterval(() => {
     attempts += 1;
-    if (renderTurnstileWidget() || attempts >= 40) {
+    if (renderTurnstileWidget()) {
+      if (typeof turnstileFallback !== 'undefined' && turnstileFallback) turnstileFallback.style.display = 'none';
       clearInterval(turnstileWaitTimer);
       turnstileWaitTimer = null;
+      return;
+    }
+    if (attempts >= 40) {
+      clearInterval(turnstileWaitTimer);
+      turnstileWaitTimer = null;
+      if (typeof turnstileFallback !== 'undefined' && turnstileFallback) turnstileFallback.style.display = '';
+      if (typeof showAuthAlert === 'function') showAuthAlert("The verification widget couldn't load. Check your connection or disable any blockers, then try again.", 'error');
     }
   }, 300);
 }
