@@ -4789,36 +4789,6 @@ if (firstRunTourModal) firstRunTourModal.addEventListener('click', (e) => {
 setTimeout(showFirstRunTour, 800);
 
 // Privacy-safe, opt-in error reporting: only a minimal, non-identifying record is sent, and only
-// when the reader has not turned it off (marginalia_error_reporting = '0').
-const ERROR_REPORTING_KEY = 'marginalia_error_reporting';
-const reportedErrors = new Set();
-
-function errorReportingEnabled() {
-  try { return localStorage.getItem(ERROR_REPORTING_KEY) !== '0'; } catch (e) { return true; }
-}
-
-async function reportClientError(err) {
-  if (!errorReportingEnabled()) return;
-  const message = String(err && (err.message || err) || 'Unknown error').slice(0, 500);
-  const key = message + '|' + String(err && err.stack || '').slice(0, 120);
-  if (reportedErrors.has(key)) return;
-  reportedErrors.add(key);
-  try {
-    await fetch('/api/report-error', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        message,
-        stack: String(err && err.stack || '').slice(0, 2000),
-        path: window.location.pathname,
-        version: 'marginalia'
-      })
-    });
-  } catch (e) { /* reporting must never throw */ }
-}
-
-window.addEventListener('error', (e) => { reportClientError(e.error || e.message); });
-window.addEventListener('unhandledrejection', (e) => { reportClientError(e.reason); });
 
 // --- READING INSIGHTS ---
 const READING_INSIGHTS_KEY = 'marginalia_reading_insights';
