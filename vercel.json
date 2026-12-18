@@ -30,6 +30,10 @@
   ],
   "rewrites": [
     {
+      "source": "/api/report-error",
+      "destination": "/api/auth?action=report-error"
+    },
+    {
       "source": "/p/:token/og.png",
       "destination": "/api/pack-image"
     },

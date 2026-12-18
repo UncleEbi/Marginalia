@@ -91,6 +91,44 @@ export default async function handler(req, res) {
   }
 
   const body = req.body || {};
+
+  // Privacy-safe, opt-in client error reporting is folded into this endpoint so the project stays
+  // within the Vercel Hobby serverless-function limit. The endpoint stores nothing: it logs a
+  // minimal, non-identifying record to the platform logs.
+  const isReportError =
+    (req.query && (req.query.action === 'report-error' || req.query.route === 'report-error')) ||
+    body.action === 'report-error' || body._reportError === true;
+  if (isReportError) {
+    const gate = await enforceRateLimit(req, res, {
+      tier: 'error_report',
+      identifiers: [{ bucket: 'ip', value: clientIp(req) }]
+    });
+    if (!gate.ok) return;
+
+    const message = String(body.message || '').slice(0, 500);
+    const stack = String(body.stack || '').slice(0, 2000);
+    const path = String(body.path || '').split('?')[0].split('#')[0].slice(0, 200);
+    const version = String(body.version || '').slice(0, 50);
+    const userAgent = String(req.headers['user-agent'] || '').slice(0, 200);
+
+    if (!message) {
+      return res.status(400).json({ error: 'Missing error message.' });
+    }
+
+    console.error(JSON.stringify({
+      type: 'client_error',
+      at: new Date().toISOString(),
+      message,
+      stack,
+      path,
+      version,
+      userAgent
+    }));
+
+    return res.status(204).end();
+  }
+
+
   const action = String(body.action || '').trim();
   const email = normalizeEmail(body.email);
   const password = typeof body.password === 'string' ? body.password : '';
