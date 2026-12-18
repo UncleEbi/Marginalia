@@ -169,6 +169,10 @@ test('referral modal elements exist in index.html', () => {
   assert.ok(html.includes('id="btnCopyReferralLink"'), 'btnCopyReferralLink element exists in HTML');
 });
 
+test('reading insights elements exist in index.html', () => {
+  assert.ok(html.includes('id="readingInsightsText"'), 'readingInsightsText element exists in HTML');
+});
+
 test('openProfileModal falls back gracefully when topup columns are missing', async () => {
   const dom = setupTestDom();
   let queryCount = 0;

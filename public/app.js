@@ -4745,6 +4745,65 @@ async function reportClientError(err) {
 window.addEventListener('error', (e) => { reportClientError(e.error || e.message); });
 window.addEventListener('unhandledrejection', (e) => { reportClientError(e.reason); });
 
+// --- READING INSIGHTS ---
+const READING_INSIGHTS_KEY = 'marginalia_reading_insights';
+function loadReadingInsights() {
+  try {
+    const raw = localStorage.getItem(READING_INSIGHTS_KEY);
+    if (!raw) return { days: {}, completed: 0, completedTitles: [] };
+    const parsed = JSON.parse(raw);
+    return {
+      days: parsed && parsed.days ? parsed.days : {},
+      completed: Number(parsed && parsed.completed) || 0,
+      completedTitles: Array.isArray(parsed && parsed.completedTitles) ? parsed.completedTitles : []
+    };
+  } catch (e) {
+    return { days: {}, completed: 0, completedTitles: [] };
+  }
+}
+function saveReadingInsights(data) {
+  try { localStorage.setItem(READING_INSIGHTS_KEY, JSON.stringify(data)); } catch (e) { }
+}
+function readingInsightsToday() {
+  const key = new Date().toISOString().slice(0, 10);
+  const data = loadReadingInsights();
+  return data.days[key] || { minutes: 0, pages: 0 };
+}
+function recordReadingMinute() {
+  if (!bookPages || !bookPages.length) return;
+  const data = loadReadingInsights();
+  const key = new Date().toISOString().slice(0, 10);
+  data.days[key] = data.days[key] || { minutes: 0, pages: 0 };
+  data.days[key].minutes += 1;
+  saveReadingInsights(data);
+}
+function recordReadingPage() {
+  if (!bookPages || !bookPages.length) return;
+  const data = loadReadingInsights();
+  const key = new Date().toISOString().slice(0, 10);
+  data.days[key] = data.days[key] || { minutes: 0, pages: 0 };
+  data.days[key].pages += 1;
+  if (currentPage === bookPages.length - 1 && currentDocName) {
+    data.completedTitles = data.completedTitles || [];
+    if (!data.completedTitles.includes(currentDocName)) {
+      data.completedTitles.push(currentDocName);
+      data.completed = (data.completed || 0) + 1;
+    }
+  }
+  saveReadingInsights(data);
+}
+function updateReadingInsightsUI() {
+  const el = document.getElementById('readingInsightsText');
+  if (!el) return;
+  const data = loadReadingInsights();
+  const key = new Date().toISOString().slice(0, 10);
+  const today = data.days[key] || { minutes: 0, pages: 0 };
+  const totalMinutes = Object.values(data.days).reduce((sum, d) => sum + (Number(d && d.minutes) || 0), 0);
+  el.textContent = `Today: ${today.minutes} min, ${today.pages} pages. Completed books: ${data.completed || 0}. All-time: ${totalMinutes} min.`;
+}
+
+setInterval(() => { recordReadingMinute(); updateReadingInsightsUI(); }, 60000);
+
 // The Android share sheet is invisible until someone uses it, so the drawer names it and the import
 // modal says it where files are chosen — but only where it can work: a share target needs the
 // installed app, and only Android lists it.
@@ -6416,6 +6475,7 @@ async function openProfileModal() {
   profileNeuralCount.textContent = 'Loading…';
   profileSummaryCount.textContent = 'Loading…';
   showProfileRetry(false);
+  updateReadingInsightsUI();
 
   // Settle within 8s even if the network stalls: never leave the window on "Loading…".
   const fetchProfile = async () => {
@@ -7700,6 +7760,7 @@ function renderPage(idx) {
   prevPageBtn.disabled = idx === 0;
   nextPageBtn.disabled = idx >= bookPages.length - 1;
   highlightActiveSentence();
+  try { recordReadingPage(); updateReadingInsightsUI(); } catch (e) { }
   updateBookProgressInDB(currentDocName, currentPage, currentSentenceIdx);
   updateMediaMetadata();
   updateDockProgress();
