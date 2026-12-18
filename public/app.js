@@ -108,8 +108,7 @@ async function ensureSupabaseClient() {
   return supabaseLoadPromise;
 }
 
-// Load Supabase in the background so render is not blocked.
-ensureSupabaseClient().catch(() => {});
+// Supabase loads only when an account or sync action needs it.
 
 // --- VISION IMAGE CAP ---
 // Mirrors MAX_IMAGE_BASE64_CHARS in api/_lib/image-payload.js. Checked here first so a rendered page
@@ -1225,6 +1224,7 @@ async function deleteCloudProgress(client, userId, title) {
 
 // Looks up who is signed in before deleting, so callers never have to await auth themselves.
 async function removeCloudProgressForBook(title) {
+  await ensureSupabaseClient();
   if (!supabaseClient || !title) return false;
   try {
     const user = await getSignedInUser();
@@ -1584,6 +1584,7 @@ async function removeCloudBookmarkForLocal(mark) {
 // Pull first, adopt anything this device is missing, then push what the account still lacks. Never
 // throws: a missing table, a dead network or a signed-out session all mean "try again later".
 async function syncBookmarksFromCloud() {
+  await ensureSupabaseClient();
   if (!supabaseClient) return { added: 0, pushed: 0 };
   try {
     const user = await getSignedInUser();
@@ -2082,6 +2083,7 @@ async function importLibraryBackup(file) {
 // PAYSTACK CHECKOUT HELPER
 // ==============================
 async function startPaystackCheckout(planId = null) {
+  await ensureSupabaseClient();
   try {
     const token = await getFreshAuthToken();
     if (!token) {
@@ -2113,6 +2115,7 @@ async function startPaystackCheckout(planId = null) {
 
 // Handler triggered by the upgrade buttons (requires a signed-in account so the payment can be linked)
 async function initiateProUpgrade(planId = null) {
+  await ensureSupabaseClient();
   try {
     // Environment-driven placeholder checkout links take priority when configured.
     const directUrl = getProCheckoutUrl(getProCurrency(), proBillingTerm);
@@ -2660,6 +2663,7 @@ async function deleteAnnotationFromDB(id) {
 // Applying a remote tombstone is the one case that may remove a row outright: keeping it would leave
 // two devices each holding the same deletion forever.
 async function purgeAnnotationFromDB(id) {
+  await ensureSupabaseClient();
   return withIdbStore('annotations', 'readwrite', (store, _tx, resolve) => {
     const req = store.delete(id);
     req.onsuccess = () => { invalidateLibrarySearchIndex().catch(() => { }); resolve(true); };
@@ -2941,6 +2945,7 @@ async function keepConflictCopies(entity, conflicts, existingCopies) {
 }
 
 async function markRowSynced(storeName, id, at) {
+  await ensureSupabaseClient();
   const stamp = Number(at) || 0;
   if (!stamp) return false;
   return withIdbStore(storeName, 'readwrite', (store, _tx, resolve) => {
@@ -3206,6 +3211,7 @@ async function claimUnownedLocalData(userId) {
 }
 
 async function syncAllCloudData() {
+  await ensureSupabaseClient();
   const user = await getSignedInUser();
   setSyncOwner(user?.id || '');
   renderSyncHealth();
@@ -5169,6 +5175,7 @@ async function renderContinueReading() {
 }
 
 async function showShelfModal(mode = "shelf", options = {}) {
+  await ensureSupabaseClient();
   closeDrawer();
   // Render from local data first. The shelf has to open instantly even with no network or a stalled
   // auth refresh; the cloud pull runs after the list is on screen (end of this function).
@@ -5345,6 +5352,7 @@ addBookmarkBtn.addEventListener('click', async () => {
 });
 
 async function showBookmarksModal(options = {}) {
+  await ensureSupabaseClient();
   const marks = await getBookmarksFromDB();
   bookmarksModalList.innerHTML = '';
   applyStorageScopeLabels();
@@ -5415,6 +5423,7 @@ navBookmarks.addEventListener('click', () => {
 
 // --- MARGIN NOTES & ANNOTATIONS MODAL ---
 async function showAnnotationsModal() {
+  await ensureSupabaseClient();
   closeDrawer();
   const notes = await getAnnotationsFromDB(currentDocName);
   if (!annotationsModalList) return;
@@ -6999,6 +7008,7 @@ function openSignInDialog() {
 }
 
 async function openProfileModal() {
+  await ensureSupabaseClient();
   const loadToken = ++profileLoadToken;
   const user = await getSignedInUser();
   if (loadToken !== profileLoadToken) return; // a newer open superseded this one
@@ -7229,6 +7239,7 @@ function showAuthAlert(msg, type = "error") {
 // its own storage; copying the access token into a second localStorage key just widened the blast
 // radius of any script that could read it. Tokens now come only from the live session.
 async function getFreshAuthToken() {
+  await ensureSupabaseClient();
   if (supabaseClient) {
     try {
       const { data: { session } } = await supabaseClient.auth.getSession();
@@ -7256,6 +7267,7 @@ function setCreditBadge(icon, label) {
 }
 
 async function updateAuthBadge(explicitRemaining = null) {
+  await ensureSupabaseClient();
   const hasByok = hasAnyByokKey();
 
   if (!supabaseClient) {
@@ -7632,6 +7644,7 @@ function showRecoveryAlert(msg, type = 'error') {
 }
 
 async function submitNewPassword() {
+  await ensureSupabaseClient();
   const password = recoveryPass.value;
   if (password.length < 6) {
     showRecoveryAlert('Passwords need at least 6 characters.', 'error');
@@ -7888,6 +7901,7 @@ function showGuestSignInWall() {
 }
 
 async function triggerSummarize(mode) {
+  await ensureSupabaseClient();
   const runToken = ++summaryLoadToken;
   summaryModal.style.display = 'none';
   stopAudio();
@@ -10413,6 +10427,7 @@ function switchToStudioVoice() {
 }
 
 async function speakServerless(text, opts = {}) {
+  await ensureSupabaseClient();
   const standalone = Boolean(opts.standalone);
   if (standalone) cancelAllSpeech();
   const myToken = ++speakToken;
@@ -11899,6 +11914,7 @@ function buildLibraryResultCard(result, query) {
 }
 
 async function renderLibrarySearchResults(query) {
+  await ensureSupabaseClient();
   const q = String(query || '').trim();
   const token = ++librarySearchToken;
   if (!q || q.startsWith('>')) {
