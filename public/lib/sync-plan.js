@@ -185,6 +185,32 @@ export function vocabularyKey(entry) {
   return entry && typeof entry.word === 'string' ? entry.word.trim().toLowerCase() : '';
 }
 
+export function vocabularyConflictCopy(local, remote) {
+  if (!local || !remote) return null;
+  if (vocabularyKey(local) !== vocabularyKey(remote)) return null;
+  const localTime = recordTime(local);
+  const remoteTime = Math.max(Number(remote.updatedAt) || 0, Number(remote.deletedAt) || 0);
+  if (!localTime || !remoteTime) return null;
+  const remoteWins = remoteTime > localTime;
+  const kept = remoteWins ? local : remote;
+  if (kept.deletedAt) return null;
+  const now = Date.now();
+  return {
+    word: vocabularyKey(kept),
+    partOfSpeech: kept.partOfSpeech || '',
+    definition: kept.definition || '',
+    bookTitle: kept.bookTitle || '',
+    context: kept.context || '',
+    createdAt: Number(kept.createdAt) || now,
+    updatedAt: now,
+    deletedAt: 0,
+    lastSyncedAt: now,
+    conflictOf: vocabularyKey(local),
+    conflictFrom: remoteWins ? 'device' : 'account',
+    conflictAt: now
+  };
+}
+
 export function vocabularyCloudRow(entry, userId) {
   return {
     user_id: userId,
@@ -215,6 +241,7 @@ if (typeof window !== 'undefined') {
     compareDuplicateAnnotations,
     vocabularyFromCloudRow,
     vocabularyKey,
-    vocabularyCloudRow
+    vocabularyCloudRow,
+    vocabularyConflictCopy
   };
 }

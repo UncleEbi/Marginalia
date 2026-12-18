@@ -195,7 +195,7 @@ test('words and notes share one engine and one table definition', () => {
   assert.match(config, /table: 'user_vocabulary'/);
   assert.match(config, /conflictTarget: 'user_id,word'/);
   assert.match(config, /stampedColumns: 'word,updated_at'/);
-  assert.match(config, /buildConflictCopy: null/, 'a word keeps no duplicate card');
+  assert.match(config, /buildConflictCopy: vocabularyConflictCopy/, 'a word keeps the losing edit');
   assert.match(
     app,
     /function syncVocabularyFromCloud\(\) \{\s*return syncEntity\('vocabulary'\);/,

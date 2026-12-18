@@ -2659,6 +2659,7 @@ function annotationKey(ann) { return SyncPlan.annotationKey(ann); }
 // that loses becomes a copy that stays on this device, so an edit is never dropped silently. A losing
 // deletion has no text to show and is not copied.
 function annotationConflictCopy(local, remote) { return SyncPlan.annotationConflictCopy(local, remote); }
+function vocabularyConflictCopy(local, remote) { return SyncPlan.vocabularyConflictCopy(local, remote); }
 
 function vocabularyFromCloudRow(row) { return SyncPlan.vocabularyFromCloudRow(row); }
 
@@ -2671,9 +2672,13 @@ async function saveVocabularyFromCloud(entry) {
     const req = store.getAll();
     req.onsuccess = () => {
       const key = vocabularyKey(entry);
-      const existing = (req.result || []).find((row) => (
-        vocabularyKey(row) === key && recordOwnerId(row) === activeSyncOwnerId
-      ));
+      const isConflictCopy = Boolean(entry && entry.conflictOf);
+      let existing = null;
+      if (!isConflictCopy) {
+        existing = (req.result || []).find((row) => (
+          vocabularyKey(row) === key && recordOwnerId(row) === activeSyncOwnerId && !row.conflictOf
+        ));
+      }
       const item = {
         ...(existing || {}),
         word: key,
@@ -2687,6 +2692,11 @@ async function saveVocabularyFromCloud(entry) {
         deletedAt: Number(entry.deletedAt) || 0,
         lastSyncedAt: Number(entry.lastSyncedAt) || 0
       };
+      if (isConflictCopy) {
+        item.conflictOf = String(entry.conflictOf);
+        item.conflictFrom = entry.conflictFrom || '';
+        item.conflictAt = Number(entry.conflictAt) || Date.now();
+      }
       const write = existing ? store.put(item) : store.add(item);
       write.onsuccess = (e) => resolve(existing ? item : { id: e.target.result, ...item });
       write.onerror = () => resolve(null);
@@ -2767,7 +2777,7 @@ const SYNC_ENTITIES = {
     read: () => getVocabFromDB(null, { includeDeleted: true }),
     save: (remote) => saveVocabularyFromCloud(remote),
     purge: purgeVocabularyFromDB,
-    buildConflictCopy: null
+    buildConflictCopy: vocabularyConflictCopy
   }
 };
 
@@ -5331,20 +5341,23 @@ async function openConflictReviewModal() {
   const list = document.getElementById('conflictReviewList');
   if (!modal || !list) return;
   const notes = await getAnnotationsFromDB(currentDocName);
-  const conflictCopies = notes.filter((n) => n.conflictOf);
+  const vocab = await getVocabFromDB(currentDocName);
+  const noteConflicts = notes.filter((n) => n.conflictOf);
+  const vocabConflicts = vocab.filter((v) => v.conflictOf);
   list.innerHTML = '';
-  if (conflictCopies.length === 0) {
+  if (noteConflicts.length === 0 && vocabConflicts.length === 0) {
     list.innerHTML = '<div style="text-align:center; padding:2rem; color:var(--text-muted); font-size:0.85rem;">No sync conflicts for this document.</div>';
     modal.style.display = 'flex';
     return;
   }
-  for (const copy of conflictCopies) {
+
+  for (const copy of noteConflicts) {
     const original = notes.find((n) => !n.conflictOf && annotationKeyEqual(n, copy.conflictOf));
     const card = document.createElement('div');
     card.className = 'shelf-card shelf-card-conflict';
     card.innerHTML = `
       <div class="shelf-card-info" style="gap:0.5rem;">
-        <div style="font-size:0.78rem; color:var(--text-muted);">Page ${copy.page + 1}</div>
+        <div style="font-size:0.78rem; color:var(--text-muted);">Note · Page ${copy.page + 1}</div>
         <div style="font-size:0.85rem; font-weight:600;">Conflict copy (lost version)</div>
         <div style="font-size:0.82rem; color:var(--text-main);">"${escapeHtml(copy.quoteText || '')}"</div>
         ${copy.noteText ? `<div style="font-size:0.8rem; color:var(--text-muted);">Note: ${escapeHtml(copy.noteText)}</div>` : ''}
@@ -5360,7 +5373,6 @@ async function openConflictReviewModal() {
     const keepCopyBtn = card.querySelector('.keep-copy-btn');
     const keepOriginalBtn = card.querySelector('.keep-original-btn');
     if (keepCopyBtn) keepCopyBtn.addEventListener('click', async () => {
-      // Replace original text with the copy's text, then delete the copy.
       if (original) {
         original.quoteText = copy.quoteText;
         original.noteText = copy.noteText;
@@ -5375,6 +5387,51 @@ async function openConflictReviewModal() {
     if (keepOriginalBtn) keepOriginalBtn.addEventListener('click', async () => {
       await purgeAnnotationFromDB(copy.id);
       await refreshCurrentDocAnnotations();
+      openConflictReviewModal();
+    });
+    list.appendChild(card);
+  }
+
+  for (const copy of vocabConflicts) {
+    const original = vocab.find((v) => !v.conflictOf && v.word === copy.conflictOf);
+    const card = document.createElement('div');
+    card.className = 'shelf-card shelf-card-conflict';
+    card.innerHTML = `
+      <div class="shelf-card-info" style="gap:0.5rem;">
+        <div style="font-size:0.78rem; color:var(--text-muted);">Vocabulary · ${escapeHtml(copy.word)}</div>
+        <div style="font-size:0.85rem; font-weight:600;">Conflict copy (lost version)</div>
+        <div style="font-size:0.82rem; color:var(--text-main);">${escapeHtml(copy.definition || '')}</div>
+        <div style="font-size:0.85rem; font-weight:600; margin-top:0.4rem;">Current version</div>
+        <div style="font-size:0.82rem; color:var(--text-main);">${escapeHtml((original && original.definition) || '(deleted)')}</div>
+      </div>
+      <div class="shelf-action-group" style="flex-direction:column; gap:0.3rem;">
+        <button class="keep-copy-btn" style="padding:0.3rem 0.6rem; border-radius:6px; background:var(--accent); color:var(--btn-text,#fff); border:none; cursor:pointer; font-size:0.75rem;">Keep copy</button>
+        <button class="keep-original-btn" style="padding:0.3rem 0.6rem; border-radius:6px; background:var(--bg-main); color:var(--text-main); border:1px solid var(--border); cursor:pointer; font-size:0.75rem;">Keep current</button>
+      </div>
+    `;
+    const keepCopyBtn = card.querySelector('.keep-copy-btn');
+    const keepOriginalBtn = card.querySelector('.keep-original-btn');
+    if (keepCopyBtn) keepCopyBtn.addEventListener('click', async () => {
+      if (original) {
+        original.partOfSpeech = copy.partOfSpeech;
+        original.definition = copy.definition;
+        original.bookTitle = copy.bookTitle;
+        original.context = copy.context;
+        original.updatedAt = Date.now();
+        original.lastSyncedAt = 0;
+        await saveVocabToDB({
+          word: original.word,
+          partOfSpeech: original.partOfSpeech,
+          definition: original.definition,
+          bookTitle: original.bookTitle,
+          context: original.context
+        });
+      }
+      await purgeVocabularyFromDB(copy.id);
+      openConflictReviewModal();
+    });
+    if (keepOriginalBtn) keepOriginalBtn.addEventListener('click', async () => {
+      await purgeVocabularyFromDB(copy.id);
       openConflictReviewModal();
     });
     list.appendChild(card);
