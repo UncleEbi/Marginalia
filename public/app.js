@@ -7267,7 +7267,6 @@ function setCreditBadge(icon, label) {
 }
 
 async function updateAuthBadge(explicitRemaining = null) {
-  await ensureSupabaseClient();
   const hasByok = hasAnyByokKey();
 
   if (!supabaseClient) {
@@ -13146,7 +13145,6 @@ initIndexedDB()
     redeemPendingReferral();
   });
 populateVoices();
-updateAuthBadge();
 updateSleepTimerUI();
 refreshProPriceLabels();
 confirmCheckoutReturn();
