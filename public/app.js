@@ -1276,6 +1276,7 @@ async function applyCloudProgressToDB(records) {
 }
 
 async function restoreProgressFromCloud() {
+  await ensureSupabaseClient();
   if (!supabaseClient) return { adopted: 0, uploaded: 0 };
   try {
     const user = await getSignedInUser();
@@ -1408,6 +1409,7 @@ async function clearPendingProgress(rows, stamped = []) {
 // Retries everything this device still owes. Safe to call at any time: signed out or offline it
 // leaves the flags alone for the next attempt and never throws into the reader.
 async function flushPendingProgress() {
+  await ensureSupabaseClient();
   if (!supabaseClient) return 0;
   try {
     const user = await getSignedInUser();
