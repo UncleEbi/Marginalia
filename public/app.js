@@ -1431,7 +1431,7 @@ function selectBookmarksToPush(local, cloudRows) {
   const rows = [];
   const queued = new Set();
   for (const mark of Array.isArray(local) ? local : []) {
-    if (!mark || typeof mark.bookTitle !== 'string') continue;
+    if (!mark || typeof mark.bookTitle !== 'string' || mark.conflictOf) continue;
     const page = Math.max(0, Math.floor(Number(mark.page) || 0));
     const sentenceIdx = Math.max(0, Math.floor(Number(mark.sentenceIdx) || 0));
     const key = [mark.bookTitle, page, sentenceIdx].join('\u0000');
@@ -1528,6 +1528,20 @@ async function syncBookmarksFromCloud() {
     const incoming = bookmarksFromCloudRows(await pullCloudBookmarks(supabaseClient, user.id));
     for (const mark of incoming) mark.ownerId = user.id;
     const local = await getBookmarksFromDB();
+
+    // When the same bookmark exists on both sides but the quoted snippet differs, keep the local
+    // snippet and store the account's version as a conflict copy so the user can choose.
+    for (const cloudMark of incoming) {
+      const key = [cloudMark.bookTitle, Number(cloudMark.page) || 0, Number(cloudMark.sentenceIdx) || 0].join('\u0000');
+      const localMark = local.find((m) => !m.conflictOf && [m.bookTitle, Number(m.page) || 0, Number(m.sentenceIdx) || 0].join('\u0000') === key);
+      if (localMark && String(localMark.snippet || '') !== String(cloudMark.snippet || '')) {
+        const already = local.some((m) => m.conflictOf === key && String(m.snippet || '') === String(cloudMark.snippet || ''));
+        if (!already) {
+          await saveBookmarkConflictToDB(cloudMark.bookTitle, cloudMark.page, cloudMark.sentenceIdx, cloudMark.snippet, key, 'account');
+        }
+      }
+    }
+
     const missing = selectMissingBookmarks(local, incoming);
     if (missing.length) await writeRecords("bookmarks", missing);
 
@@ -2422,6 +2436,28 @@ async function deleteBookmarkFromDB(id) {
     tx.onerror = () => resolve(false);
     tx.onabort = () => resolve(false);
   }, false);
+}
+
+async function saveBookmarkConflictToDB(title, page, sentenceIdx, snippet, conflictOf, conflictFrom) {
+  return withIdbStore('bookmarks', 'readwrite', (store, tx, resolve) => {
+    const now = Date.now();
+    const item = {
+      bookTitle: title,
+      page: Math.max(0, Math.floor(Number(page) || 0)),
+      sentenceIdx: Math.max(0, Math.floor(Number(sentenceIdx) || 0)),
+      snippet: snippet || '',
+      ownerId: activeSyncOwnerId,
+      createdAt: now,
+      updatedAt: now,
+      conflictOf: String(conflictOf || ''),
+      conflictFrom: conflictFrom || 'account',
+      conflictAt: now
+    };
+    const addReq = store.add(item);
+    addReq.onsuccess = (e) => resolve({ id: e.target.result, ...item });
+    addReq.onerror = () => resolve(null);
+    tx.oncomplete = () => { invalidateLibrarySearchIndex().catch(() => { }); };
+  }, null);
 }
 
 async function saveAnnotationToDB({
@@ -5366,10 +5402,12 @@ async function openConflictReviewModal() {
   if (!modal || !list) return;
   const notes = await getAnnotationsFromDB(currentDocName);
   const vocab = await getVocabFromDB(currentDocName);
+  const allBookmarks = await getBookmarksFromDB();
   const noteConflicts = notes.filter((n) => n.conflictOf);
   const vocabConflicts = vocab.filter((v) => v.conflictOf);
+  const bookmarkConflicts = allBookmarks.filter((b) => b.conflictOf);
   list.innerHTML = '';
-  if (noteConflicts.length === 0 && vocabConflicts.length === 0) {
+  if (noteConflicts.length === 0 && vocabConflicts.length === 0 && bookmarkConflicts.length === 0) {
     list.innerHTML = '<div style="text-align:center; padding:2rem; color:var(--text-muted); font-size:0.85rem;">No sync conflicts for this document.</div>';
     modal.style.display = 'flex';
     return;
@@ -5454,12 +5492,52 @@ async function openConflictReviewModal() {
       await purgeVocabularyFromDB(copy.id);
       openConflictReviewModal();
     });
-    if (keepOriginalBtn) keepOriginalBtn.addEventListener('click', async () => {
+        if (keepOriginalBtn) keepOriginalBtn.addEventListener('click', async () => {
       await purgeVocabularyFromDB(copy.id);
       openConflictReviewModal();
     });
     list.appendChild(card);
   }
+
+  for (const copy of bookmarkConflicts) {
+    const original = allBookmarks.find((b) => !b.conflictOf && [b.bookTitle, Number(b.page) || 0, Number(b.sentenceIdx) || 0].join('\u0000') === copy.conflictOf);
+    const card = document.createElement('div');
+    card.className = 'shelf-card shelf-card-conflict';
+    card.innerHTML = `
+      <div class="shelf-card-info" style="gap:0.5rem;">
+        <div style="font-size:0.78rem; color:var(--text-muted);">Bookmark · ${escapeHtml(copy.bookTitle)} — Page ${copy.page + 1}</div>
+        <div style="font-size:0.85rem; font-weight:600;">Conflict copy (lost version)</div>
+        <div style="font-size:0.82rem; color:var(--text-main);">"${escapeHtml(copy.snippet || '')}"</div>
+        <div style="font-size:0.85rem; font-weight:600; margin-top:0.4rem;">Current version</div>
+        <div style="font-size:0.82rem; color:var(--text-main);">"${escapeHtml((original && original.snippet) || '(deleted)')}"</div>
+      </div>
+      <div class="shelf-action-group" style="flex-direction:column; gap:0.3rem;">
+        <button class="keep-copy-btn" style="padding:0.3rem 0.6rem; border-radius:6px; background:var(--accent); color:var(--btn-text,#fff); border:none; cursor:pointer; font-size:0.75rem;">Keep copy</button>
+        <button class="keep-original-btn" style="padding:0.3rem 0.6rem; border-radius:6px; background:var(--bg-main); color:var(--text-main); border:1px solid var(--border); cursor:pointer; font-size:0.75rem;">Keep current</button>
+      </div>
+    `;
+    const keepCopyBtn = card.querySelector('.keep-copy-btn');
+    const keepOriginalBtn = card.querySelector('.keep-original-btn');
+    if (keepCopyBtn) keepCopyBtn.addEventListener('click', async () => {
+      if (original) {
+        original.snippet = copy.snippet;
+        original.updatedAt = Date.now();
+        await withIdbStore('bookmarks', 'readwrite', (store, _tx, resolve) => {
+          const put = store.put(original);
+          put.onsuccess = () => resolve(true);
+          put.onerror = () => resolve(false);
+        }, false);
+      }
+      await deleteBookmarkFromDB(copy.id);
+      openConflictReviewModal();
+    });
+    if (keepOriginalBtn) keepOriginalBtn.addEventListener('click', async () => {
+      await deleteBookmarkFromDB(copy.id);
+      openConflictReviewModal();
+    });
+    list.appendChild(card);
+  }
+
   modal.style.display = 'flex';
 }
 
