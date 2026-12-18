@@ -647,6 +647,26 @@
     </div>
   </div>
 
+  <!-- FIRST-RUN TOUR MODAL -->
+  <div id="firstRunTourModal" class="modal-overlay">
+    <div class="modal-card" style="max-width:460px;">
+      <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-spark"/></svg> Welcome to Marginalia</div>
+      <p style="font-size:0.85rem; color:var(--text-muted); line-height:1.55;">
+        Read along with synchronized highlighting, listen with on-device voices, and keep your
+        library on this device. Here is a quick tour:
+      </p>
+      <ul style="font-size:0.85rem; color:var(--text-main); line-height:1.6; padding-left:1.2rem; margin:0.6rem 0 1rem;">
+        <li><strong>Import</strong> a PDF, EPUB, DOCX, or text file to your shelf.</li>
+        <li><strong>Play</strong> to hear the text read aloud with word highlighting.</li>
+        <li><strong>Companion</strong> (Ask AI) explains or quizzes you on a passage.</li>
+        <li><strong>Backup</strong> your library so you can restore it later.</li>
+      </ul>
+      <div class="modal-footer-row" style="display:flex; justify-content:flex-end;">
+        <button id="closeFirstRunTourBtn" type="button" style="padding:0.4rem 0.8rem; border-radius:6px; background:var(--accent); color:var(--btn-text, #fff); border:none; cursor:pointer; font-weight:600;">Got it</button>
+      </div>
+    </div>
+  </div>
+
   <!-- MY SHELF MODAL -->
   <div id="shelfModal" class="modal-overlay">
     <div class="modal-card">

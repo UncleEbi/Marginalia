@@ -4690,6 +4690,29 @@ if (btnRedeemReferral) {
   });
 }
 
+const FIRST_RUN_TOUR_KEY = 'marginalia_first_run_tour_seen';
+const firstRunTourModal = document.getElementById('firstRunTourModal');
+const closeFirstRunTourBtn = document.getElementById('closeFirstRunTourBtn');
+
+function showFirstRunTour() {
+  if (!firstRunTourModal) return;
+  try { if (localStorage.getItem(FIRST_RUN_TOUR_KEY) === '1') return; } catch (e) { }
+  firstRunTourModal.style.display = 'flex';
+}
+
+function hideFirstRunTour() {
+  if (firstRunTourModal) firstRunTourModal.style.display = 'none';
+  try { localStorage.setItem(FIRST_RUN_TOUR_KEY, '1'); } catch (e) { }
+}
+
+if (closeFirstRunTourBtn) closeFirstRunTourBtn.addEventListener('click', hideFirstRunTour);
+if (firstRunTourModal) firstRunTourModal.addEventListener('click', (e) => {
+  if (e.target === firstRunTourModal) hideFirstRunTour();
+});
+
+// Show the tour once on a fresh device. Defer so the first paint is not blocked.
+setTimeout(showFirstRunTour, 800);
+
 // The Android share sheet is invisible until someone uses it, so the drawer names it and the import
 // modal says it where files are chosen — but only where it can work: a share target needs the
 // installed app, and only Android lists it.
