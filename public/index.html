@@ -672,6 +672,23 @@
     </div>
   </div>
 
+  <!-- CONFLICT REVIEW MODAL -->
+  <div id="conflictReviewModal" class="modal-overlay">
+    <div class="modal-card" style="max-width:560px;">
+      <div class="modal-header-bar">
+        <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-note"/></svg> Review Sync Conflicts</div>
+        <button class="bookmark-ribbon-btn" data-close="conflictReviewModal" style="font-size:1.1rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-close"/></svg></button>
+      </div>
+      <p style="font-size:0.82rem; color:var(--text-muted); line-height:1.5; margin:0.5rem 0;">
+        Both versions of a note are shown. Keep the one you want and delete the other.
+      </p>
+      <div id="conflictReviewList" class="modal-scrollable-list"></div>
+      <div class="modal-footer-row" style="display:flex; justify-content:flex-end; gap:0.5rem; margin-top:0.5rem;">
+        <button data-close="conflictReviewModal" style="padding:0.4rem 0.8rem; border-radius:6px; background:var(--bg-main); color:var(--text-main); border:1px solid var(--border); cursor:pointer;">Close</button>
+      </div>
+    </div>
+  </div>
+
   <!-- MY SHELF MODAL -->
   <div id="shelfModal" class="modal-overlay">
     <div class="modal-card">
@@ -742,6 +759,7 @@
         <span id="annotationsCountSummary" style="font-size:0.8rem; color:var(--text-muted);"></span>
         <span id="syncHealthNote" style="font-size:0.72rem; color:var(--text-muted); flex:1 1 12rem; text-align:right;"></span>
         <button id="syncRetryBtn" type="button" title="Sync notes and vocabulary now" style="padding:0.4rem 0.7rem; border-radius:6px; background:transparent; color:var(--text-main); border:1px solid var(--border); cursor:pointer;">↻ Retry</button>
+        <button id="reviewConflictsBtn" type="button" style="padding:0.4rem 0.7rem; border-radius:6px; background:transparent; color:var(--text-main); border:1px solid var(--border); cursor:pointer; display:none;">Review conflicts</button>
         <button data-close="annotationsModal" style="padding:0.4rem 0.8rem; border-radius:6px; background:var(--bg-main); color:var(--text-main); border:1px solid var(--border); cursor:pointer;">Close</button>
       </div>
     </div>

@@ -173,6 +173,12 @@ test('reading insights elements exist in index.html', () => {
   assert.ok(html.includes('id="readingInsightsText"'), 'readingInsightsText element exists in HTML');
 });
 
+test('conflict review modal elements exist in index.html', () => {
+  assert.ok(html.includes('id="conflictReviewModal"'), 'conflictReviewModal element exists in HTML');
+  assert.ok(html.includes('id="conflictReviewList"'), 'conflictReviewList element exists in HTML');
+  assert.ok(html.includes('id="reviewConflictsBtn"'), 'reviewConflictsBtn element exists in HTML');
+});
+
 test('openProfileModal falls back gracefully when topup columns are missing', async () => {
   const dom = setupTestDom();
   let queryCount = 0;

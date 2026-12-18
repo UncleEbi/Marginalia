@@ -3352,6 +3352,11 @@ if (syncRetryBtn) {
   });
 }
 
+const reviewConflictsBtn = document.getElementById('reviewConflictsBtn');
+if (reviewConflictsBtn) {
+  reviewConflictsBtn.addEventListener('click', () => { openConflictReviewModal(); });
+}
+
 // Study Kit Modal Elements
 const studyKitModal = document.getElementById('studyKitModal');
 const tabStudyKitMarkdown = document.getElementById('tabStudyKitMarkdown');
@@ -5206,6 +5211,8 @@ async function showAnnotationsModal() {
   if (!annotationsModalList) return;
   annotationsModalList.innerHTML = '';
   const conflictCopyCount = notes.filter((n) => n.conflictOf).length;
+  const reviewConflictsBtn = document.getElementById('reviewConflictsBtn');
+  if (reviewConflictsBtn) reviewConflictsBtn.style.display = conflictCopyCount ? '' : 'none';
   if (annotationsCountSummary) {
     const copyNote = conflictCopyCount
       ? ` · ${conflictCopyCount} conflict ${conflictCopyCount === 1 ? 'copy' : 'copies'}`
@@ -5281,6 +5288,72 @@ if (navAnnotations) {
     closeDrawer();
     showAnnotationsModal();
   });
+}
+
+async function openConflictReviewModal() {
+  const modal = document.getElementById('conflictReviewModal');
+  const list = document.getElementById('conflictReviewList');
+  if (!modal || !list) return;
+  const notes = await getAnnotationsFromDB(currentDocName);
+  const conflictCopies = notes.filter((n) => n.conflictOf);
+  list.innerHTML = '';
+  if (conflictCopies.length === 0) {
+    list.innerHTML = '<div style="text-align:center; padding:2rem; color:var(--text-muted); font-size:0.85rem;">No sync conflicts for this document.</div>';
+    modal.style.display = 'flex';
+    return;
+  }
+  for (const copy of conflictCopies) {
+    const original = notes.find((n) => !n.conflictOf && annotationKeyEqual(n, copy.conflictOf));
+    const card = document.createElement('div');
+    card.className = 'shelf-card shelf-card-conflict';
+    card.innerHTML = `
+      <div class="shelf-card-info" style="gap:0.5rem;">
+        <div style="font-size:0.78rem; color:var(--text-muted);">Page ${copy.page + 1}</div>
+        <div style="font-size:0.85rem; font-weight:600;">Conflict copy (lost version)</div>
+        <div style="font-size:0.82rem; color:var(--text-main);">"${escapeHtml(copy.quoteText || '')}"</div>
+        ${copy.noteText ? `<div style="font-size:0.8rem; color:var(--text-muted);">Note: ${escapeHtml(copy.noteText)}</div>` : ''}
+        <div style="font-size:0.85rem; font-weight:600; margin-top:0.4rem;">Current version</div>
+        <div style="font-size:0.82rem; color:var(--text-main);">"${escapeHtml((original && original.quoteText) || '(deleted)')}"</div>
+        ${original && original.noteText ? `<div style="font-size:0.8rem; color:var(--text-muted);">Note: ${escapeHtml(original.noteText)}</div>` : ''}
+      </div>
+      <div class="shelf-action-group" style="flex-direction:column; gap:0.3rem;">
+        <button class="keep-copy-btn" style="padding:0.3rem 0.6rem; border-radius:6px; background:var(--accent); color:var(--btn-text,#fff); border:none; cursor:pointer; font-size:0.75rem;">Keep copy</button>
+        <button class="keep-original-btn" style="padding:0.3rem 0.6rem; border-radius:6px; background:var(--bg-main); color:var(--text-main); border:1px solid var(--border); cursor:pointer; font-size:0.75rem;">Keep current</button>
+      </div>
+    `;
+    const keepCopyBtn = card.querySelector('.keep-copy-btn');
+    const keepOriginalBtn = card.querySelector('.keep-original-btn');
+    if (keepCopyBtn) keepCopyBtn.addEventListener('click', async () => {
+      // Replace original text with the copy's text, then delete the copy.
+      if (original) {
+        original.quoteText = copy.quoteText;
+        original.noteText = copy.noteText;
+        original.updatedAt = Date.now();
+        original.lastSyncedAt = 0;
+        await saveAnnotationToDB(original);
+      }
+      await purgeAnnotationFromDB(copy.id);
+      await refreshCurrentDocAnnotations();
+      openConflictReviewModal();
+    });
+    if (keepOriginalBtn) keepOriginalBtn.addEventListener('click', async () => {
+      await purgeAnnotationFromDB(copy.id);
+      await refreshCurrentDocAnnotations();
+      openConflictReviewModal();
+    });
+    list.appendChild(card);
+  }
+  modal.style.display = 'flex';
+}
+
+function annotationKeyEqual(ann, key) {
+  if (!ann || !key) return false;
+  try {
+    const k = [ann.bookTitle, ann.page, ann.sentenceIdx ?? ann.sentenceIndex ?? 0].join('\u0000');
+    return k === key;
+  } catch (e) {
+    return false;
+  }
 }
 
 // --- STUDY KIT EXPORT MODAL ---
