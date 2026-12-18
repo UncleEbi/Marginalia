@@ -13172,8 +13172,11 @@ document.addEventListener('visibilitychange', () => {
 // IndexedDB may never open, and sync is never allowed to hold up the first render. The flush runs
 // after the pull so a position written offline last session reaches the cloud on this launch.
 initIndexedDB().then(() => {
-  restoreProgressFromCloud().then(() => { flushPendingProgress(); });
-  syncAllCloudData();
+  // Defer cloud sync so it never blocks or appears in the first paint.
+  setTimeout(() => {
+    restoreProgressFromCloud().then(() => { flushPendingProgress(); });
+    syncAllCloudData();
+  }, 0);
   // Clips from an older Studio model can never be looked up again: drop them now rather than
   // leaving them to occupy the 100 MB cache until the LRU cap notices.
   pruneStaleStudioCache().catch(() => { });
