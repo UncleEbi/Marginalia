@@ -8313,6 +8313,7 @@ function renderPage(idx) {
 
   prevPageBtn.disabled = idx === 0;
   nextPageBtn.disabled = idx >= bookPages.length - 1;
+  cachedWordSentenceIdx = -1;
   highlightActiveSentence();
   try { recordReadingPage(); updateReadingInsightsUI(); } catch (e) { }
   updateBookProgressInDB(currentDocName, currentPage, currentSentenceIdx);
@@ -8358,17 +8359,25 @@ function highlightActiveSentence() {
   }
 }
 
+let cachedWordSentenceIdx = -1;
+let cachedSentenceWords = [];
 function highlightActiveWord(wIdx) {
-  // Always drop any stale highlight from a previous sentence before applying the new one.
-  document.querySelectorAll('.word.active-word').forEach(el => el.classList.remove('active-word'));
+  if (cachedWordSentenceIdx !== currentSentenceIdx) {
+    // Drop stale highlights from the previous sentence once, not on every frame.
+    document.querySelectorAll('.word.active-word').forEach((el) => el.classList.remove('active-word'));
+    const sentenceEl = document.getElementById(`sent-${currentSentenceIdx}`);
+    cachedSentenceWords = sentenceEl ? Array.from(sentenceEl.querySelectorAll('.word')) : [];
+    cachedWordSentenceIdx = currentSentenceIdx;
+  }
   if (highlightMode !== 'word') {
+    cachedSentenceWords.forEach((el) => el.classList.remove('active-word'));
     lastHighlightedWord = -1;
     return;
   }
-  // The frame loop runs ~60x a second, and the sentence can be hundreds of words long
+  // The frame loop runs ~60x a second; skip work when nothing changed.
   if (wIdx === lastHighlightedWord) return;
   lastHighlightedWord = wIdx;
-  document.querySelectorAll(`#sent-${currentSentenceIdx} .word`).forEach((el, index) => {
+  cachedSentenceWords.forEach((el, index) => {
     if (index === wIdx) el.classList.add('active-word');
     else el.classList.remove('active-word');
   });
