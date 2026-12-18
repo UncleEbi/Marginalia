@@ -964,6 +964,7 @@ function showFullAccessNotice() {
 
 // --- BI-DIRECTIONAL SUPABASE CLOUD SYNC ---
 async function syncBookmarkToCloud(bookTitle, page, sentenceIdx, snippet) {
+  if (typeof ensureSupabaseClient === 'function') await ensureSupabaseClient();
   if (!supabaseClient) return;
   try {
     const { data: { session } } = await supabaseClient.auth.getSession();
@@ -1224,7 +1225,7 @@ async function deleteCloudProgress(client, userId, title) {
 
 // Looks up who is signed in before deleting, so callers never have to await auth themselves.
 async function removeCloudProgressForBook(title) {
-  await ensureSupabaseClient();
+  if (typeof ensureSupabaseClient === 'function') await ensureSupabaseClient();
   if (!supabaseClient || !title) return false;
   try {
     const user = await getSignedInUser();
@@ -1276,7 +1277,7 @@ async function applyCloudProgressToDB(records) {
 }
 
 async function restoreProgressFromCloud() {
-  await ensureSupabaseClient();
+  if (typeof ensureSupabaseClient === 'function') await ensureSupabaseClient();
   if (!supabaseClient) return { adopted: 0, uploaded: 0 };
   try {
     const user = await getSignedInUser();
@@ -1409,7 +1410,7 @@ async function clearPendingProgress(rows, stamped = []) {
 // Retries everything this device still owes. Safe to call at any time: signed out or offline it
 // leaves the flags alone for the next attempt and never throws into the reader.
 async function flushPendingProgress() {
-  await ensureSupabaseClient();
+  if (typeof ensureSupabaseClient === 'function') await ensureSupabaseClient();
   if (!supabaseClient) return 0;
   try {
     const user = await getSignedInUser();
@@ -1573,6 +1574,7 @@ async function deleteCloudBookmark(client, userId, mark) {
 
 // Looks up who is signed in before deleting, so the modal never has to await auth itself.
 async function removeCloudBookmarkForLocal(mark) {
+  if (typeof ensureSupabaseClient === 'function') await ensureSupabaseClient();
   if (!supabaseClient || !mark) return false;
   try {
     const user = await getSignedInUser();
@@ -1586,7 +1588,7 @@ async function removeCloudBookmarkForLocal(mark) {
 // Pull first, adopt anything this device is missing, then push what the account still lacks. Never
 // throws: a missing table, a dead network or a signed-out session all mean "try again later".
 async function syncBookmarksFromCloud() {
-  await ensureSupabaseClient();
+  if (typeof ensureSupabaseClient === 'function') await ensureSupabaseClient();
   if (!supabaseClient) return { added: 0, pushed: 0 };
   try {
     const user = await getSignedInUser();
@@ -2085,7 +2087,7 @@ async function importLibraryBackup(file) {
 // PAYSTACK CHECKOUT HELPER
 // ==============================
 async function startPaystackCheckout(planId = null) {
-  await ensureSupabaseClient();
+  if (typeof ensureSupabaseClient === 'function') await ensureSupabaseClient();
   try {
     const token = await getFreshAuthToken();
     if (!token) {
@@ -2117,7 +2119,7 @@ async function startPaystackCheckout(planId = null) {
 
 // Handler triggered by the upgrade buttons (requires a signed-in account so the payment can be linked)
 async function initiateProUpgrade(planId = null) {
-  await ensureSupabaseClient();
+  if (typeof ensureSupabaseClient === 'function') await ensureSupabaseClient();
   try {
     // Environment-driven placeholder checkout links take priority when configured.
     const directUrl = getProCheckoutUrl(getProCurrency(), proBillingTerm);
@@ -2665,7 +2667,7 @@ async function deleteAnnotationFromDB(id) {
 // Applying a remote tombstone is the one case that may remove a row outright: keeping it would leave
 // two devices each holding the same deletion forever.
 async function purgeAnnotationFromDB(id) {
-  await ensureSupabaseClient();
+  if (typeof ensureSupabaseClient === 'function') await ensureSupabaseClient();
   return withIdbStore('annotations', 'readwrite', (store, _tx, resolve) => {
     const req = store.delete(id);
     req.onsuccess = () => { invalidateLibrarySearchIndex().catch(() => { }); resolve(true); };
@@ -2715,6 +2717,7 @@ function countDirtyRows(entity, list) {
 // Pushes any number of records in capped upserts and asks for the server-stamped rows back, so the
 // caller can record when each one was reconciled.
 async function pushSyncRows(entity, records, userId = null) {
+  if (typeof ensureSupabaseClient === 'function') await ensureSupabaseClient();
   const list = syncableRows(records);
   if (!supabaseClient || list.length === 0) return { ok: true, rows: [], error: null };
   try {
@@ -2770,6 +2773,7 @@ function announceSyncFailure(message) {
 // Full pull of one account's rows. Paged with range() alone: pagination is a transport detail here,
 // not sync state, so an interrupted read simply starts over next time.
 async function pullAllRows(table, columns, userId) {
+  if (typeof ensureSupabaseClient === 'function') await ensureSupabaseClient();
   const rows = [];
   for (let from = 0; ;) {
     const { data, error } = await supabaseClient
@@ -2947,7 +2951,7 @@ async function keepConflictCopies(entity, conflicts, existingCopies) {
 }
 
 async function markRowSynced(storeName, id, at) {
-  await ensureSupabaseClient();
+  if (typeof ensureSupabaseClient === 'function') await ensureSupabaseClient();
   const stamp = Number(at) || 0;
   if (!stamp) return false;
   return withIdbStore(storeName, 'readwrite', (store, _tx, resolve) => {
@@ -3002,6 +3006,7 @@ async function markSyncRowsSynced(entity, localRows, serverRows, sentAt) {
 }
 
 async function syncEntity(kind) {
+  if (typeof ensureSupabaseClient === 'function') await ensureSupabaseClient();
   const entity = SYNC_ENTITIES[kind];
   const empty = { pulled: 0, pushed: 0, pending: 0, conflicts: 0 };
   if (!entity || !supabaseClient) return empty;
@@ -3213,7 +3218,7 @@ async function claimUnownedLocalData(userId) {
 }
 
 async function syncAllCloudData() {
-  await ensureSupabaseClient();
+  if (typeof ensureSupabaseClient === 'function') await ensureSupabaseClient();
   const user = await getSignedInUser();
   setSyncOwner(user?.id || '');
   renderSyncHealth();
@@ -5177,7 +5182,7 @@ async function renderContinueReading() {
 }
 
 async function showShelfModal(mode = "shelf", options = {}) {
-  await ensureSupabaseClient();
+  if (typeof ensureSupabaseClient === 'function') await ensureSupabaseClient();
   closeDrawer();
   // Render from local data first. The shelf has to open instantly even with no network or a stalled
   // auth refresh; the cloud pull runs after the list is on screen (end of this function).
@@ -5354,7 +5359,7 @@ addBookmarkBtn.addEventListener('click', async () => {
 });
 
 async function showBookmarksModal(options = {}) {
-  await ensureSupabaseClient();
+  if (typeof ensureSupabaseClient === 'function') await ensureSupabaseClient();
   const marks = await getBookmarksFromDB();
   bookmarksModalList.innerHTML = '';
   applyStorageScopeLabels();
@@ -5425,7 +5430,7 @@ navBookmarks.addEventListener('click', () => {
 
 // --- MARGIN NOTES & ANNOTATIONS MODAL ---
 async function showAnnotationsModal() {
-  await ensureSupabaseClient();
+  if (typeof ensureSupabaseClient === 'function') await ensureSupabaseClient();
   closeDrawer();
   const notes = await getAnnotationsFromDB(currentDocName);
   if (!annotationsModalList) return;
@@ -6982,6 +6987,7 @@ resetProfileModalPlaceholders();
 
 // Single place that decides "is someone really signed in?", used by the header button and the Account window
 async function getSignedInUser() {
+  if (typeof ensureSupabaseClient === 'function') await ensureSupabaseClient();
   if (!supabaseClient) return null;
   try {
     const { data: { session } } = await supabaseClient.auth.getSession();
@@ -6993,6 +6999,7 @@ async function getSignedInUser() {
 
 // Check if user is signed in (freemium teaser pattern)
 async function isUserSignedIn() {
+  if (typeof ensureSupabaseClient === 'function') await ensureSupabaseClient();
   if (!supabaseClient) return false;
   try {
     const { data: { session } } = await supabaseClient.auth.getSession();
@@ -7010,7 +7017,7 @@ function openSignInDialog() {
 }
 
 async function openProfileModal() {
-  await ensureSupabaseClient();
+  if (typeof ensureSupabaseClient === 'function') await ensureSupabaseClient();
   const loadToken = ++profileLoadToken;
   const user = await getSignedInUser();
   if (loadToken !== profileLoadToken) return; // a newer open superseded this one
@@ -7241,7 +7248,7 @@ function showAuthAlert(msg, type = "error") {
 // its own storage; copying the access token into a second localStorage key just widened the blast
 // radius of any script that could read it. Tokens now come only from the live session.
 async function getFreshAuthToken() {
-  await ensureSupabaseClient();
+  if (typeof ensureSupabaseClient === 'function') await ensureSupabaseClient();
   if (supabaseClient) {
     try {
       const { data: { session } } = await supabaseClient.auth.getSession();
@@ -7269,6 +7276,7 @@ function setCreditBadge(icon, label) {
 }
 
 async function updateAuthBadge(explicitRemaining = null) {
+  if (typeof ensureSupabaseClient === 'function') await ensureSupabaseClient();
   const hasByok = hasAnyByokKey();
 
   if (!supabaseClient) {
@@ -7496,6 +7504,7 @@ function explainAiRefusal(status, code, retryAfter, onReady) {
 }
 
 async function submitAuth(action) {
+  if (typeof ensureSupabaseClient === 'function') await ensureSupabaseClient();
   authStatusAlert.style.display = 'none';
   if (!supabaseClient) {
     showAuthAlert('Supabase credentials not configured in app.js.', 'error');
@@ -7645,7 +7654,7 @@ function showRecoveryAlert(msg, type = 'error') {
 }
 
 async function submitNewPassword() {
-  await ensureSupabaseClient();
+  if (typeof ensureSupabaseClient === 'function') await ensureSupabaseClient();
   const password = recoveryPass.value;
   if (password.length < 6) {
     showRecoveryAlert('Passwords need at least 6 characters.', 'error');
@@ -7749,6 +7758,7 @@ function extractiveSummary(text, mode) {
 }
 
 async function summarizeWithOpenAI(text, mode, apiKey) {
+  if (typeof ensureSupabaseClient === 'function') await ensureSupabaseClient();
   const system = mode === 'chapter'
     ? "Summarize the given text faithfully in 1-3 short paragraphs of plain prose. No markdown, no bullet points, no headings."
     : "Write the key takeaways of the given text as 6-10 complete sentences of plain prose. No markdown, no bullet points, no headings.";
@@ -7902,7 +7912,7 @@ function showGuestSignInWall() {
 }
 
 async function triggerSummarize(mode) {
-  await ensureSupabaseClient();
+  if (typeof ensureSupabaseClient === 'function') await ensureSupabaseClient();
   const runToken = ++summaryLoadToken;
   summaryModal.style.display = 'none';
   stopAudio();
@@ -9964,6 +9974,7 @@ async function getNeuralAudioSrc(text) {
 
 // --- CHAPTER & SUMMARY AUDIO EXPORT (.mp3) ---
 async function canExportAudio() {
+  if (typeof ensureSupabaseClient === 'function') await ensureSupabaseClient();
   // Studio synthesizes entirely on this device, so exporting its audio costs no provider credits
   // and is not a paid action.
   if (activeEngine === 'wasm') return true;
@@ -10428,7 +10439,7 @@ function switchToStudioVoice() {
 }
 
 async function speakServerless(text, opts = {}) {
-  await ensureSupabaseClient();
+  if (typeof ensureSupabaseClient === 'function') await ensureSupabaseClient();
   const standalone = Boolean(opts.standalone);
   if (standalone) cancelAllSpeech();
   const myToken = ++speakToken;
@@ -11915,7 +11926,7 @@ function buildLibraryResultCard(result, query) {
 }
 
 async function renderLibrarySearchResults(query) {
-  await ensureSupabaseClient();
+  if (typeof ensureSupabaseClient === 'function') await ensureSupabaseClient();
   const q = String(query || '').trim();
   const token = ++librarySearchToken;
   if (!q || q.startsWith('>')) {
@@ -13187,6 +13198,8 @@ initIndexedDB().then(() => {
 // plan and it can land a second or two after the redirect, so confirm the payment arrived and then
 // watch the profile until the upgrade appears, rather than dropping them on an unchanged page.
 async function confirmCheckoutReturn() {
+  if (typeof ensureSupabaseClient === 'function') await ensureSupabaseClient();
+  if (!supabaseClient) return;
   const params = new URLSearchParams(window.location.search);
   const reference = params.get('reference') || params.get('trxref');
   if (!reference) return;
