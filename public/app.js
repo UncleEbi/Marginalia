@@ -4962,7 +4962,7 @@ function updateReadingInsightsUI() {
   }
 }
 
-setInterval(() => { recordReadingMinute(); updateReadingInsightsUI(); }, 60000);
+setInterval(() => { if (document.visibilityState !== 'visible') return; recordReadingMinute(); updateReadingInsightsUI(); }, 60000);
 
 const readingGoalInput = document.getElementById('readingGoalInput');
 if (readingGoalInput) {
