@@ -500,85 +500,93 @@
 
   <!-- USER PROFILE MODAL -->
   <div id="profileModal" class="modal-overlay">
-    <div class="modal-card" style="max-width:400px;">
-      <div class="modal-header-bar" style="margin-bottom:0.4rem; padding-bottom:0.6rem;">
-        <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-user"/></svg> Account & Profile</div>
-        <button class="bookmark-ribbon-btn" data-close="profileModal" style="font-size:1.1rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-close"/></svg></button>
+    <div class="modal-card profile-modal-card">
+      <div class="modal-header-bar">
+        <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-user"/></svg> Account &amp; Profile</div>
+        <button class="icon-close-btn" data-close="profileModal" aria-label="Close account dialog"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-close"/></svg></button>
       </div>
 
-      <div class="profile-hero">
-        <div class="profile-avatar-circle" id="profileModalAvatar"></div>
-        <div class="profile-hero-text">
-          <span class="profile-email-title" id="profileModalEmail"></span>
-          <span class="profile-tier-pill" id="profileModalTier"></span>
+      <div class="profile-body">
+        <div class="profile-hero">
+          <div class="profile-avatar-circle" id="profileModalAvatar" aria-hidden="true"></div>
+          <div class="profile-hero-text">
+            <span class="profile-email-title" id="profileModalEmail"></span>
+            <span class="profile-tier-pill" id="profileModalTier"></span>
+          </div>
         </div>
-      </div>
 
-      <div class="profile-body" style="padding: 0.75rem 0; display:flex; flex-direction:column; gap:0.75rem;">
-        <div class="profile-quota-box">
-          <div class="quota-meter-group">
-            <div class="quota-meter-label-row">
-              <span style="color:var(--text-muted); font-size:0.8rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-bolt"/></svg> Studio Cloud Voice Quota</span>
-              <strong style="color:var(--text-main); font-size:0.8rem;" id="profileNeuralCount"></strong>
+        <section class="profile-card" aria-labelledby="profileUsageHeading">
+          <h3 class="profile-section-title" id="profileUsageHeading">Plan &amp; usage</h3>
+
+          <div class="profile-meter">
+            <div class="profile-row">
+              <span class="profile-row-label"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-bolt"/></svg> Studio cloud voice</span>
+              <strong class="profile-row-value" id="profileNeuralCount"></strong>
             </div>
             <div class="quota-progress-track">
               <div class="quota-progress-fill" id="profileNeuralProgress" style="width: 0%;"></div>
             </div>
-            <div id="profileRefillBalance" style="display:none; font-size:0.75rem; color:var(--accent); margin-top:0.25rem;"></div>
+            <div id="profileRefillBalance" class="profile-refill" style="display:none;"></div>
           </div>
 
-          <div style="display:flex; justify-content:space-between; align-items:center; border-top:1px dashed var(--border); padding-top:0.6rem; font-size:0.82rem;">
-            <span style="color:var(--text-muted);"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-sparkles"/></svg> AI Summaries & Vision:</span>
-            <div style="text-align:right;">
-              <strong style="color:var(--accent);" id="profileSummaryCount"></strong>
-              <div id="profileRefillBalanceTopup" style="display:none; font-size:0.75rem; color:var(--accent);"></div>
+          <div class="profile-row profile-row-divider">
+            <span class="profile-row-label"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-sparkles"/></svg> AI summaries &amp; vision</span>
+            <div class="profile-row-value-group">
+              <strong class="profile-row-value profile-row-value--accent" id="profileSummaryCount"></strong>
+              <div id="profileRefillBalanceTopup" class="profile-refill" style="display:none;"></div>
             </div>
           </div>
 
           <!-- When the monthly allowance refills; paid accounts only, so it ships hidden -->
-          <div id="profileRefillNote" style="display:none; font-size:0.72rem; color:var(--text-muted); border-top:1px dashed var(--border); padding-top:0.5rem;"></div>
+          <div id="profileRefillNote" class="profile-refill-note" style="display:none;"></div>
 
-          <div style="display:flex; justify-content:space-between; align-items:center; border-top:1px dashed var(--border); padding-top:0.6rem; font-size:0.82rem;">
-            <span style="color:var(--text-muted);"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-key"/></svg> Custom API Key (BYOK):</span>
-            <strong id="profileByokStatus" style="color:var(--text-muted);"></strong>
+          <div class="profile-row profile-row-divider">
+            <span class="profile-row-label"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-key"/></svg> Custom API key (BYOK)</span>
+            <strong class="profile-row-value" id="profileByokStatus"></strong>
           </div>
-        </div>
+        </section>
 
-        <div class="profile-quota-box" style="margin-top:0.25rem;">
-          <div style="font-size:0.8rem; font-weight:600; color:var(--text-main); margin-bottom:0.4rem;">Reading insights</div>
-          <div id="readingInsightsText" style="font-size:0.78rem; color:var(--text-muted); line-height:1.5;">No reading recorded yet.</div>
-          <div style="display:flex; align-items:center; gap:0.5rem; margin-top:0.5rem;">
-            <label for="readingGoalInput" style="font-size:0.75rem; color:var(--text-muted);">Daily goal (min)</label>
-            <input id="readingGoalInput" type="number" min="1" max="600" style="width:4rem; padding:0.2rem; border-radius:6px; border:1px solid var(--border); background:var(--bg-main); color:var(--text-main); font-size:0.78rem;" />
+        <section class="profile-card" aria-labelledby="profileInsightsHeading">
+          <h3 class="profile-section-title" id="profileInsightsHeading">Reading insights</h3>
+          <p id="readingInsightsText" class="profile-insights-text">No reading recorded yet.</p>
+          <div class="profile-goal-row">
+            <label for="readingGoalInput" class="profile-goal-label">Daily goal</label>
+            <div class="profile-goal-input-wrap">
+              <input id="readingGoalInput" type="number" min="1" max="600" inputmode="numeric" />
+              <span class="profile-goal-unit">min</span>
+            </div>
           </div>
-          <div id="readingInsightsHistory" style="display:flex; gap:0.25rem; align-items:flex-end; margin-top:0.6rem; height:48px;"></div>
-        </div>
+          <div id="readingInsightsHistory" class="profile-history" aria-label="Reading minutes for the last 7 days"></div>
+        </section>
 
-        <div style="display:flex; flex-direction:column; gap:0.5rem; margin-top:0.25rem;">
-          <button id="profileOpenOptionsBtn" style="width:100%; padding:0.6rem; border-radius:8px; border:1px solid var(--border); background:var(--bg-main); color:var(--text-main); font-size:0.85rem; font-weight:500; cursor:pointer; text-align:center;">
-            <svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-settings"/></svg> Manage Custom API Keys & Settings
+        <section class="profile-actions">
+          <button id="profileOpenOptionsBtn" class="profile-action-btn">
+            <svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-settings"/></svg> Manage API keys &amp; settings
           </button>
-          
+
           <div class="currency-toggle" role="group" aria-label="Currency">
             <button type="button" class="currency-toggle-btn" data-currency="NGN">NGN ₦</button>
             <button type="button" class="currency-toggle-btn" data-currency="USD">USD $</button>
           </div>
-          <button id="profileUpgradeBtn" style="width:100%; padding:0.6rem; border-radius:8px; border:none; background:linear-gradient(135deg, rgba(56,189,248,0.2), rgba(168,85,247,0.2)); color:var(--accent); font-size:0.85rem; font-weight:600; cursor:pointer; text-align:center;">
+
+          <button id="profileUpgradeBtn" class="profile-upgrade-btn">
             <svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-star"/></svg> Upgrade to Marginalia Pro
           </button>
-          <div id="profileByokNote" style="font-size:0.72rem; color:var(--text-muted); text-align:center; line-height:1.4;">
-            BYOK (Bring Your Own Key) is supported and free — add your key in Options.
-          </div>
-          <button id="signOutEverywhereBtn" style="width:100%; padding:0.5rem; border-radius:8px; border:1px solid var(--border); background:var(--bg-main); color:var(--text-main); font-size:0.8rem; cursor:pointer;">
+
+          <p id="profileByokNote" class="profile-byok-note">
+            BYOK is supported and free — add your key in Options.
+          </p>
+
+          <button id="signOutEverywhereBtn" class="profile-secondary-btn">
             Sign out on all devices
           </button>
-        </div>
+        </section>
       </div>
 
-      <div class="modal-footer-bar" style="margin-top:0.2rem; display:flex; justify-content:space-between; gap:0.5rem;">
-        <button id="profileRetryBtn" style="display:none; padding:0.45rem 0.85rem; border-radius:6px; background:var(--accent); color:#fff; border:none; font-size:0.82rem; font-weight:600; cursor:pointer;">Retry</button>
-        <button id="profileSignOutBtn" style="padding:0.45rem 0.85rem; border-radius:6px; background:rgba(239,68,68,0.12); color:#ef4444; border:1px solid rgba(239,68,68,0.25); font-size:0.82rem; font-weight:600; cursor:pointer;">Sign Out</button>
-        <button data-close="profileModal" style="padding:0.45rem 1rem; border-radius:6px; background:var(--bg-main); color:var(--text-main); border:1px solid var(--border); font-size:0.82rem; cursor:pointer;">Done</button>
+      <div class="modal-footer-bar profile-footer">
+        <button id="profileRetryBtn" class="profile-retry-btn" style="display:none;">Retry</button>
+        <button id="profileSignOutBtn" class="profile-danger-btn">Sign Out</button>
+        <button data-close="profileModal" class="profile-primary-btn">Done</button>
       </div>
     </div>
   </div>

@@ -4982,7 +4982,7 @@ function updateReadingInsightsUI() {
   const today = data.days[key] || { minutes: 0, pages: 0 };
   const totalMinutes = Object.values(data.days).reduce((sum, d) => sum + (Number(d && d.minutes) || 0), 0);
   const goal = getReadingGoal();
-  el.textContent = `Today: ${today.minutes}/${goal} min, ${today.pages} pages. Streak: ${getReadingStreak()} day(s). Completed books: ${data.completed || 0}. All-time: ${totalMinutes} min.`;
+  el.textContent = `Today: ${today.minutes} of ${goal} min · ${today.pages} pages · Streak ${getReadingStreak()} day${getReadingStreak() === 1 ? '' : 's'} · ${data.completed || 0} book${(data.completed || 0) === 1 ? '' : 's'} finished · ${totalMinutes} min all-time.`;
   const input = document.getElementById('readingGoalInput');
   if (input && document.activeElement !== input) input.value = goal;
   const history = document.getElementById('readingInsightsHistory');
@@ -4995,14 +4995,22 @@ function updateReadingInsightsUI() {
       days.push({ k, minutes: (data.days[k] && data.days[k].minutes) || 0 });
     }
     const max = Math.max(goal, ...days.map((d) => d.minutes), 1);
+    const dayLabels = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
     days.forEach((d) => {
+      const column = document.createElement('div');
+      column.className = 'profile-history-day';
       const bar = document.createElement('div');
-      bar.style.flex = '1';
-      bar.style.height = Math.max(2, (d.minutes / max) * 44) + 'px';
-      bar.style.background = d.minutes >= goal ? 'var(--accent)' : 'var(--border)';
-      bar.style.borderRadius = '3px';
+      bar.className = 'profile-history-bar';
+      bar.style.height = Math.max(2, (d.minutes / max) * 40) + 'px';
+      bar.style.background = d.minutes >= goal && d.minutes > 0 ? 'var(--accent)' : 'var(--border)';
       bar.title = `${d.k}: ${d.minutes} min`;
-      history.appendChild(bar);
+      const label = document.createElement('span');
+      label.className = 'profile-history-label';
+      const date = new Date(d.k + 'T00:00:00');
+      label.textContent = dayLabels[date.getDay()];
+      column.appendChild(bar);
+      column.appendChild(label);
+      history.appendChild(column);
     });
   }
 }
