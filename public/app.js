@@ -1727,14 +1727,23 @@ function buildBackupPayload(books, bookmarks, exportedAt, extras) {
     createdAt: Number(card && card.createdAt) || 0,
     updatedAt: Number(card && card.updatedAt) || 0
   }));
+  const cleanReadingInsights = extraData.readingInsights && typeof extraData.readingInsights === 'object'
+    ? {
+        days: extraData.readingInsights.days && typeof extraData.readingInsights.days === 'object' ? extraData.readingInsights.days : {},
+        completed: Number(extraData.readingInsights.completed) || 0,
+        completedTitles: Array.isArray(extraData.readingInsights.completedTitles) ? extraData.readingInsights.completedTitles : []
+      }
+    : null;
   return {
     format: 'marginalia-backup',
-    version: 2,
+    version: 3,
     exportedAt: typeof exportedAt === 'string' ? exportedAt : '',
     books: cleanBooks,
     bookmarks: cleanBookmarks,
     annotations: cleanAnnotations,
-    vocabulary: cleanVocabulary
+    vocabulary: cleanVocabulary,
+    readingInsights: cleanReadingInsights,
+    readingGoal: Number.isFinite(Number(extraData.readingGoal)) && Number(extraData.readingGoal) > 0 ? Number(extraData.readingGoal) : null
   };
 }
 
@@ -1755,14 +1764,14 @@ function parseBackupPayload(text) {
   if (parsed.format !== 'marginalia-backup') {
     return { ok: false, error: 'That file is not a Marginalia backup.' };
   }
-  if (parsed.version !== 1 && parsed.version !== 2) {
+  if (parsed.version !== 1 && parsed.version !== 2 && parsed.version !== 3) {
     return { ok: false, error: 'That backup came from a different version of Marginalia.' };
   }
   if (!Array.isArray(parsed.books) || !Array.isArray(parsed.bookmarks)) {
     return { ok: false, error: 'That backup is missing its book list.' };
   }
   // v1 files predate notes and vocabulary, so they restore with both lists empty.
-  if (parsed.version === 2 && (!Array.isArray(parsed.annotations) || !Array.isArray(parsed.vocabulary))) {
+  if ((parsed.version === 2 || parsed.version === 3) && (!Array.isArray(parsed.annotations) || !Array.isArray(parsed.vocabulary))) {
     return { ok: false, error: 'That backup is missing its notes or vocabulary list.' };
   }
   return {
@@ -1770,7 +1779,9 @@ function parseBackupPayload(text) {
     payload: {
       ...parsed,
       annotations: Array.isArray(parsed.annotations) ? parsed.annotations : [],
-      vocabulary: Array.isArray(parsed.vocabulary) ? parsed.vocabulary : []
+      vocabulary: Array.isArray(parsed.vocabulary) ? parsed.vocabulary : [],
+      readingInsights: parsed.readingInsights && typeof parsed.readingInsights === 'object' ? parsed.readingInsights : null,
+      readingGoal: Number.isFinite(Number(parsed.readingGoal)) && Number(parsed.readingGoal) > 0 ? Number(parsed.readingGoal) : null
     }
   };
 }
@@ -1865,6 +1876,31 @@ function mergeVocabulary(existing, incoming) {
   return Array.from(byWord.values());
 }
 
+// Pure: reading insights merge by day, taking the larger minute/page count, and union completed titles.
+function mergeReadingInsights(existing, incoming) {
+  const base = existing && typeof existing === 'object' ? existing : { days: {}, completed: 0, completedTitles: [] };
+  const result = {
+    days: { ...(base.days || {}) },
+    completed: Number(base.completed) || 0,
+    completedTitles: Array.isArray(base.completedTitles) ? base.completedTitles.slice() : []
+  };
+  if (!incoming || typeof incoming !== 'object') return result;
+  const inDays = incoming.days && typeof incoming.days === 'object' ? incoming.days : {};
+  for (const [key, val] of Object.entries(inDays)) {
+    const cur = result.days[key] || { minutes: 0, pages: 0 };
+    result.days[key] = {
+      minutes: Math.max(Number(cur.minutes) || 0, Number(val && val.minutes) || 0),
+      pages: Math.max(Number(cur.pages) || 0, Number(val && val.pages) || 0)
+    };
+  }
+  const inTitles = Array.isArray(incoming.completedTitles) ? incoming.completedTitles : [];
+  for (const title of inTitles) {
+    if (typeof title === 'string' && !result.completedTitles.includes(title)) result.completedTitles.push(title);
+  }
+  result.completed = Math.max(result.completed, Number(incoming.completed) || 0, result.completedTitles.length);
+  return result;
+}
+
 async function writeRecords(storeName, records) {
   if (!dbInstance) await initIndexedDB();
   if (!dbInstance) return false;
@@ -1903,7 +1939,7 @@ async function exportLibraryBackup() {
       showToast('There is nothing on your shelf to back up yet.');
       return;
     }
-    const payload = buildBackupPayload(books, bookmarks, new Date().toISOString(), { annotations, vocabulary });
+    const payload = buildBackupPayload(books, bookmarks, new Date().toISOString(), { annotations, vocabulary, readingInsights: loadReadingInsights(), readingGoal: getReadingGoal() });
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -1946,6 +1982,7 @@ async function importLibraryBackup(file) {
     const existingVocabulary = await getVocabFromDB();
     const mergedVocabulary = mergeVocabulary(existingVocabulary, parsed.payload.vocabulary);
     const newWords = mergedVocabulary.length - existingVocabulary.length;
+    const mergedInsights = mergeReadingInsights(loadReadingInsights(), parsed.payload.readingInsights);
 
     const proceed = confirm(
       'Restore ' + merged.added + ' new book(s), ' + newMarks + ' bookmark(s),\n' +
@@ -1958,6 +1995,9 @@ async function importLibraryBackup(file) {
     await writeRecords("bookmarks", mergedMarks);
     await writeRecords("annotations", mergedAnnotations);
     await writeRecords("vocabulary", mergedVocabulary);
+    saveReadingInsights(mergedInsights);
+    if (parsed.payload.readingGoal) setReadingGoal(parsed.payload.readingGoal);
+    updateReadingInsightsUI();
     if (!booksOk) {
       showToast('Could not write the backup to this device.');
       return;
@@ -3415,6 +3455,14 @@ const openVocabReviewBtn = document.getElementById('openVocabReviewBtn');
 if (openVocabReviewBtn) {
   openVocabReviewBtn.addEventListener('click', () => { openVocabReviewModal(); });
 }
+const openStudyQuizBtn = document.getElementById('openStudyQuizBtn');
+if (openStudyQuizBtn) {
+  openStudyQuizBtn.addEventListener('click', () => { openStudyQuizModal(); });
+}
+const studyQuizNextBtn = document.getElementById('studyQuizNextBtn');
+if (studyQuizNextBtn) {
+  studyQuizNextBtn.addEventListener('click', () => { studyQuizIndex += 1; showStudyQuizQuestion(); });
+}
 const vocabReviewPlayBtn = document.getElementById('vocabReviewPlayBtn');
 if (vocabReviewPlayBtn) vocabReviewPlayBtn.addEventListener('click', () => {
   const card = vocabReviewDue[vocabReviewIndex];
@@ -4845,6 +4893,25 @@ function setReadingGoal(v) {
   const n = parseInt(v, 10);
   if (Number.isFinite(n) && n > 0) localStorage.setItem('marginalia_reading_goal', String(n));
 }
+function getReadingStreak() {
+  const data = loadReadingInsights();
+  const today = new Date();
+  let streak = 0;
+  for (let i = 0; i < 365; i++) {
+    const d = new Date(today);
+    d.setDate(d.getDate() - i);
+    const k = d.toISOString().slice(0, 10);
+    const day = data.days && data.days[k];
+    if (day && (Number(day.minutes) || 0) > 0) {
+      streak += 1;
+    } else if (i === 0) {
+      // Today may not have a reading minute yet; do not break the streak for that.
+    } else {
+      break;
+    }
+  }
+  return streak;
+}
 function updateReadingInsightsUI() {
   const el = document.getElementById('readingInsightsText');
   if (!el) return;
@@ -4853,7 +4920,7 @@ function updateReadingInsightsUI() {
   const today = data.days[key] || { minutes: 0, pages: 0 };
   const totalMinutes = Object.values(data.days).reduce((sum, d) => sum + (Number(d && d.minutes) || 0), 0);
   const goal = getReadingGoal();
-  el.textContent = `Today: ${today.minutes}/${goal} min, ${today.pages} pages. Completed books: ${data.completed || 0}. All-time: ${totalMinutes} min.`;
+  el.textContent = `Today: ${today.minutes}/${goal} min, ${today.pages} pages. Streak: ${getReadingStreak()} day(s). Completed books: ${data.completed || 0}. All-time: ${totalMinutes} min.`;
   const input = document.getElementById('readingGoalInput');
   if (input && document.activeElement !== input) input.value = goal;
   const history = document.getElementById('readingInsightsHistory');
@@ -5569,6 +5636,82 @@ function revealVocabReviewAnswer() {
   });
   const card = vocabReviewDue[vocabReviewIndex];
   if (card) speakReviewText(card.word + '. ' + (card.definition || ''));
+}
+
+let studyQuizQuestions = [];
+let studyQuizIndex = 0;
+let studyQuizScore = 0;
+
+async function openStudyQuizModal() {
+  const modal = document.getElementById('studyQuizModal');
+  if (!modal) return;
+  const vocab = await getVocabFromDB();
+  const clean = (vocab || []).filter((v) => !v.conflictOf && v.word && v.definition);
+  const defs = clean.map((v) => v.definition);
+  studyQuizQuestions = clean.map((v) => {
+    const distractors = defs.filter((d) => d !== v.definition).sort(() => Math.random() - 0.5).slice(0, 3);
+    const options = [v.definition, ...distractors].sort(() => Math.random() - 0.5);
+    return { word: v.word, answer: v.definition, options };
+  }).sort(() => Math.random() - 0.5).slice(0, 10);
+  studyQuizIndex = 0;
+  studyQuizScore = 0;
+  modal.style.display = 'flex';
+  showStudyQuizQuestion();
+}
+
+function showStudyQuizQuestion() {
+  const status = document.getElementById('studyQuizStatus');
+  const qEl = document.getElementById('studyQuizQuestion');
+  const opts = document.getElementById('studyQuizOptions');
+  const feedback = document.getElementById('studyQuizFeedback');
+  const scoreEl = document.getElementById('studyQuizScore');
+  const nextBtn = document.getElementById('studyQuizNextBtn');
+  if (studyQuizIndex >= studyQuizQuestions.length) {
+    if (status) status.textContent = 'Quiz complete.';
+    if (qEl) qEl.textContent = `Score: ${studyQuizScore}/${studyQuizQuestions.length}`;
+    if (opts) opts.innerHTML = '';
+    if (feedback) feedback.textContent = '';
+    if (nextBtn) nextBtn.style.display = 'none';
+    if (scoreEl) scoreEl.textContent = `Score: ${studyQuizScore}/${studyQuizQuestions.length}`;
+    return;
+  }
+  if (!studyQuizQuestions.length) {
+    if (status) status.textContent = 'No vocabulary with definitions yet.';
+    if (qEl) qEl.textContent = '';
+    if (opts) opts.innerHTML = '';
+    if (nextBtn) nextBtn.style.display = 'none';
+    return;
+  }
+  const q = studyQuizQuestions[studyQuizIndex];
+  if (status) status.textContent = `Question ${studyQuizIndex + 1} of ${studyQuizQuestions.length}`;
+  if (qEl) qEl.textContent = `What does "${q.word}" mean?`;
+  if (opts) {
+    opts.innerHTML = '';
+    q.options.forEach((opt) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = opt;
+      btn.style.cssText = 'padding:0.5rem 0.75rem; border-radius:6px; border:1px solid var(--border); background:var(--bg-main); color:var(--text-main); cursor:pointer; text-align:left;';
+      btn.addEventListener('click', () => answerStudyQuiz(opt, q.answer));
+      opts.appendChild(btn);
+    });
+  }
+  if (feedback) feedback.textContent = '';
+  if (scoreEl) scoreEl.textContent = `Score: ${studyQuizScore}`;
+  if (nextBtn) nextBtn.style.display = 'none';
+}
+
+function answerStudyQuiz(choice, answer) {
+  const feedback = document.getElementById('studyQuizFeedback');
+  const opts = document.getElementById('studyQuizOptions');
+  const nextBtn = document.getElementById('studyQuizNextBtn');
+  const correct = choice === answer;
+  if (correct) studyQuizScore += 1;
+  if (feedback) feedback.textContent = correct ? 'Correct.' : 'Wrong. Answer: ' + answer;
+  if (opts) Array.from(opts.querySelectorAll('button')).forEach((b) => { b.disabled = true; });
+  if (nextBtn) nextBtn.style.display = '';
+  const scoreEl = document.getElementById('studyQuizScore');
+  if (scoreEl) scoreEl.textContent = `Score: ${studyQuizScore}`;
 }
 
 async function rateVocabReview(rating) {

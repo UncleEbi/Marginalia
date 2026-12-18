@@ -39,7 +39,7 @@ test('export drops per-device ids and normalises every field it keeps', () => {
   const payload = buildBackupPayload([book('Dune')], [mark('Dune')], '2026-01-03T00:00:00.000Z');
 
   assert.equal(payload.format, 'marginalia-backup');
-  assert.equal(payload.version, 2);
+  assert.equal(payload.version, 3);
   assert.deepEqual(payload.annotations, []);
   assert.deepEqual(payload.vocabulary, []);
   assert.equal(payload.exportedAt, '2026-01-03T00:00:00.000Z');
@@ -77,7 +77,7 @@ test('notes and vocabulary travel in the same file', () => {
     vocabulary: [word]
   });
 
-  assert.equal(payload.version, 2);
+  assert.equal(payload.version, 3);
   assert.equal(payload.annotations.length, 1);
   assert.equal(payload.annotations[0].noteText, 'litany');
   assert.equal('id' in payload.annotations[0], false, 'per-device ids are not written');
