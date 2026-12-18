@@ -2690,7 +2690,11 @@ async function saveVocabularyFromCloud(entry) {
         createdAt: Number(entry.createdAt) || Date.now(),
         updatedAt: Number(entry.updatedAt) || Date.now(),
         deletedAt: Number(entry.deletedAt) || 0,
-        lastSyncedAt: Number(entry.lastSyncedAt) || 0
+        lastSyncedAt: Number(entry.lastSyncedAt) || 0,
+        srsDue: Number(entry.srsDue) || Date.now(),
+        srsInterval: Number(entry.srsInterval) || 0,
+        srsEase: Number(entry.srsEase) || 2.5,
+        srsReps: Number(entry.srsReps) || 0
       };
       if (isConflictCopy) {
         item.conflictOf = String(entry.conflictOf);
@@ -3103,7 +3107,11 @@ async function saveVocabToDB({ word, partOfSpeech, definition, bookTitle, contex
           createdAt: Date.now(),
           updatedAt: Date.now(),
           deletedAt: 0,
-          lastSyncedAt: 0
+          lastSyncedAt: 0,
+          srsDue: Date.now(),
+          srsInterval: 0,
+          srsEase: 2.5,
+          srsReps: 0
         };
         const addReq = store.add(item);
         addReq.onsuccess = (e) => resolve({ id: e.target.result, ...item });
@@ -3366,6 +3374,22 @@ const reviewConflictsBtn = document.getElementById('reviewConflictsBtn');
 if (reviewConflictsBtn) {
   reviewConflictsBtn.addEventListener('click', () => { openConflictReviewModal(); });
 }
+
+const openVocabReviewBtn = document.getElementById('openVocabReviewBtn');
+if (openVocabReviewBtn) {
+  openVocabReviewBtn.addEventListener('click', () => { openVocabReviewModal(); });
+}
+const vocabReviewPlayBtn = document.getElementById('vocabReviewPlayBtn');
+if (vocabReviewPlayBtn) vocabReviewPlayBtn.addEventListener('click', () => {
+  const card = vocabReviewDue[vocabReviewIndex];
+  if (card) speakReviewText(card.word + '. ' + (card.definition || ''));
+});
+const vocabReviewShowBtn = document.getElementById('vocabReviewShowBtn');
+if (vocabReviewShowBtn) vocabReviewShowBtn.addEventListener('click', revealVocabReviewAnswer);
+['Again','Hard','Good','Easy'].forEach((name) => {
+  const btn = document.getElementById('vocabReview' + name + 'Btn');
+  if (btn) btn.addEventListener('click', () => rateVocabReview(name.toLowerCase()));
+});
 
 // Study Kit Modal Elements
 const studyKitModal = document.getElementById('studyKitModal');
@@ -5437,6 +5461,100 @@ async function openConflictReviewModal() {
     list.appendChild(card);
   }
   modal.style.display = 'flex';
+}
+
+let vocabReviewDue = [];
+let vocabReviewIndex = 0;
+
+function speakReviewText(text) {
+  try {
+    if (window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(String(text || ''));
+      u.rate = playbackSpeed || 1;
+      u.volume = playbackVolume || 1;
+      window.speechSynthesis.speak(u);
+    }
+  } catch (e) { }
+}
+
+async function openVocabReviewModal() {
+  const modal = document.getElementById('vocabReviewModal');
+  if (!modal) return;
+  const vocab = await getVocabFromDB();
+  const now = Date.now();
+  vocabReviewDue = vocab.filter((v) => !v.conflictOf && Number(v.srsDue || 0) <= now);
+  vocabReviewIndex = 0;
+  const countEl = document.getElementById('vocabReviewDueCount');
+  if (countEl) countEl.textContent = String(vocabReviewDue.length);
+  modal.style.display = 'flex';
+  showVocabReviewCard();
+}
+
+function showVocabReviewCard() {
+  const wordEl = document.getElementById('vocabReviewWord');
+  const defEl = document.getElementById('vocabReviewDefinition');
+  const showBtn = document.getElementById('vocabReviewShowBtn');
+  const ratingBtns = ['vocabReviewAgainBtn','vocabReviewHardBtn','vocabReviewGoodBtn','vocabReviewEasyBtn'].map((id) => document.getElementById(id));
+  if (vocabReviewIndex >= vocabReviewDue.length) {
+    if (wordEl) wordEl.textContent = 'All done for now.';
+    if (defEl) { defEl.style.display = 'none'; defEl.textContent = ''; }
+    if (showBtn) showBtn.style.display = 'none';
+    ratingBtns.forEach((b) => { if (b) b.style.display = 'none'; });
+    return;
+  }
+  const card = vocabReviewDue[vocabReviewIndex];
+  if (wordEl) wordEl.textContent = card.word;
+  if (defEl) { defEl.style.display = 'none'; defEl.textContent = card.definition || ''; }
+  if (showBtn) showBtn.style.display = '';
+  ratingBtns.forEach((b) => { if (b) b.style.display = 'none'; });
+}
+
+function revealVocabReviewAnswer() {
+  const defEl = document.getElementById('vocabReviewDefinition');
+  if (defEl) defEl.style.display = '';
+  const showBtn = document.getElementById('vocabReviewShowBtn');
+  if (showBtn) showBtn.style.display = 'none';
+  ['vocabReviewAgainBtn','vocabReviewHardBtn','vocabReviewGoodBtn','vocabReviewEasyBtn'].forEach((id) => {
+    const b = document.getElementById(id);
+    if (b) b.style.display = '';
+  });
+  const card = vocabReviewDue[vocabReviewIndex];
+  if (card) speakReviewText(card.word + '. ' + (card.definition || ''));
+}
+
+async function rateVocabReview(rating) {
+  const card = vocabReviewDue[vocabReviewIndex];
+  if (!card) return;
+  const now = Date.now();
+  let interval = Number(card.srsInterval) || 0;
+  let ease = Number(card.srsEase) || 2.5;
+  const reps = (Number(card.srsReps) || 0) + 1;
+  if (rating === 'again') { interval = 1; ease = Math.max(1.3, ease - 0.2); }
+  else if (rating === 'hard') { interval = Math.max(1, Math.round((interval || 1) * 1.2)); ease = Math.max(1.3, ease - 0.15); }
+  else if (rating === 'good') { interval = interval ? Math.round(interval * ease) : 1; }
+  else if (rating === 'easy') { interval = interval ? Math.round(interval * ease * 1.3) : 4; ease += 0.15; }
+  const due = now + interval * 24 * 60 * 60 * 1000;
+  card.srsInterval = interval;
+  card.srsEase = ease;
+  card.srsReps = reps;
+  card.srsDue = due;
+  card.updatedAt = now;
+  card.lastSyncedAt = 0;
+  // persist
+  await withIdbStore('vocabulary', 'readwrite', (store, _tx, resolve) => {
+    const req = store.get(card.id);
+    req.onsuccess = () => {
+      const existing = req.result || card;
+      const merged = { ...existing, ...card };
+      const put = store.put(merged);
+      put.onsuccess = () => resolve(true);
+      put.onerror = () => resolve(false);
+    };
+    req.onerror = () => resolve(false);
+  }, false);
+  vocabReviewIndex += 1;
+  showVocabReviewCard();
 }
 
 function annotationKeyEqual(ann, key) {

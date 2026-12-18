@@ -720,6 +720,31 @@
     </div>
   </div>
 
+  <!-- VOCABULARY REVIEW MODAL -->
+  <div id="vocabReviewModal" class="modal-overlay">
+    <div class="modal-card" style="max-width:520px;">
+      <div class="modal-header-bar">
+        <div class="modal-title"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-book"/></svg> Vocabulary Review</div>
+        <button class="bookmark-ribbon-btn" data-close="vocabReviewModal" style="font-size:1.1rem;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-close"/></svg></button>
+      </div>
+      <p style="font-size:0.82rem; color:var(--text-muted); line-height:1.5; margin:0.5rem 0;">
+        Due words: <strong id="vocabReviewDueCount">0</strong>. Listen, then rate how well you knew it.
+      </p>
+      <div id="vocabReviewCard" style="padding:1rem; border:1px solid var(--border); border-radius:8px; min-height:6rem;">
+        <div id="vocabReviewWord" style="font-size:1.1rem; font-weight:600; color:var(--text-main);"></div>
+        <div id="vocabReviewDefinition" style="font-size:0.9rem; color:var(--text-muted); margin-top:0.5rem; display:none;"></div>
+      </div>
+      <div class="modal-footer-row" style="display:flex; justify-content:space-between; gap:0.5rem; flex-wrap:wrap; margin-top:0.75rem;">
+        <button id="vocabReviewPlayBtn" type="button" style="padding:0.4rem 0.7rem; border-radius:6px; background:var(--bg-main); color:var(--text-main); border:1px solid var(--border); cursor:pointer;">🔊 Play</button>
+        <button id="vocabReviewShowBtn" type="button" style="padding:0.4rem 0.7rem; border-radius:6px; background:var(--bg-main); color:var(--text-main); border:1px solid var(--border); cursor:pointer;">Show answer</button>
+        <button id="vocabReviewAgainBtn" type="button" style="padding:0.4rem 0.7rem; border-radius:6px; background:var(--bg-main); color:var(--text-main); border:1px solid var(--border); cursor:pointer; display:none;">Again</button>
+        <button id="vocabReviewHardBtn" type="button" style="padding:0.4rem 0.7rem; border-radius:6px; background:var(--bg-main); color:var(--text-main); border:1px solid var(--border); cursor:pointer; display:none;">Hard</button>
+        <button id="vocabReviewGoodBtn" type="button" style="padding:0.4rem 0.7rem; border-radius:6px; background:var(--accent); color:var(--btn-text,#fff); border:none; cursor:pointer; display:none;">Good</button>
+        <button id="vocabReviewEasyBtn" type="button" style="padding:0.4rem 0.7rem; border-radius:6px; background:var(--bg-main); color:var(--text-main); border:1px solid var(--border); cursor:pointer; display:none;">Easy</button>
+      </div>
+    </div>
+  </div>
+
   <!-- BOOKMARKS MODAL -->
   <div id="bookmarksModal" class="modal-overlay">
     <div class="modal-card">
@@ -791,6 +816,7 @@
       <div style="display:flex; justify-content:space-between; align-items:center; margin-top:0.75rem; flex-wrap:wrap; gap:0.4rem;">
         <span id="studyKitCountSummary" style="font-size:0.78rem; color:var(--text-muted);"></span>
         <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+          <button id="openVocabReviewBtn" type="button" style="padding:0.4rem 0.85rem; border-radius:6px; border:1px solid var(--border); background:var(--bg-main); color:var(--text-main); cursor:pointer;">Review vocab</button>
           <button id="btnStudyKitShare" type="button" style="padding:0.4rem 0.85rem; border-radius:6px; border:1px solid var(--accent); background:transparent; color:var(--accent); font-weight:600; cursor:pointer;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-share"/></svg> Share Study Pack</button>
           <button id="btnStudyKitCopy" type="button" style="padding:0.4rem 0.85rem; border-radius:6px; border:1px solid var(--border); background:var(--bg-main); color:var(--text-main); cursor:pointer;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-copy"/></svg> Copy</button>
           <button id="btnStudyKitDownload" type="button" style="padding:0.4rem 0.85rem; border-radius:6px; background:var(--accent); color:#fff; border:none; font-weight:600; cursor:pointer;"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-download"/></svg> Download</button>
