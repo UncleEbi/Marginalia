@@ -197,6 +197,7 @@ const modalObserver = new MutationObserver((records) => {
   for (const record of records) {
     const modal = record.target;
     const shown = modal.style.display !== 'none' && modal.style.display !== '';
+    modal.setAttribute('aria-hidden', shown ? 'false' : 'true');
     const index = modalFocusStack.indexOf(modal);
     if (shown && index === -1) {
       modalFocusStack.push(modal);
@@ -210,7 +211,22 @@ const modalObserver = new MutationObserver((records) => {
   }
 });
 document.querySelectorAll('.modal-overlay').forEach((modal) => {
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-modal', 'true');
+  modal.setAttribute('aria-hidden', 'true');
+  const title = modal.querySelector('.modal-title');
+  if (title) {
+    if (!title.id) title.id = 'modal-title-' + Math.random().toString(36).slice(2);
+    modal.setAttribute('aria-labelledby', title.id);
+  }
   modalObserver.observe(modal, { attributes: true, attributeFilter: ['style', 'class'] });
+});
+
+// Give icon-only buttons an accessible name from their tooltip.
+document.querySelectorAll('button').forEach((btn) => {
+  if (btn.getAttribute('aria-label')) return;
+  if (btn.textContent.trim()) return;
+  if (btn.title) btn.setAttribute('aria-label', btn.title);
 });
 
 document.addEventListener('keydown', (e) => {
