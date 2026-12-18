@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import { isProActive, downgradeExpiredPro, FREE_SUMMARY_CREDITS, refreshProQuota } from '../lib/pro-plan.js';
+import { FREE_NEURAL_CHARS } from '../lib/pricing.js';
 import { AI_OPS_MONTHLY_COL, AI_OPS_TOPUP_COL, bothBucketsEmpty, monthlyAllowance, deductAiOp } from '../lib/quota-ops.js';
 import { MAX_IMAGE_BASE64_CHARS, normalizeImageMime, isImagePayload } from './_lib/image-payload.js';
 import { supabaseConfig } from './_lib/supabase.js';
@@ -76,7 +77,7 @@ export default async function handler(req, res) {
         id: userId,
         email: user.email,
         summary_credits_remaining: FREE_SUMMARY_CREDITS,
-        neural_chars_remaining: 5000,
+        neural_chars_remaining: FREE_NEURAL_CHARS,
         tier: 'free'
       }, { onConflict: 'id', ignoreDuplicates: true });
       if (insertErr) return res.status(500).json({ error: 'Could not set up your account. Please try again.' });
@@ -141,6 +142,7 @@ export default async function handler(req, res) {
         'Authorization': `Bearer ${apiKey}`,
         'Content-Type': 'application/json'
       },
+      signal: AbortSignal.timeout(45_000),
       body: JSON.stringify({
         model: 'gpt-4o-mini',
         messages: [
@@ -175,6 +177,10 @@ export default async function handler(req, res) {
 
     return res.status(200).json({ explanation });
   } catch (err) {
+    if (err?.name === 'AbortError' || err?.name === 'TimeoutError') {
+      console.error('Describe-image timeout:', err?.message);
+      return res.status(504).json({ error: 'The image description took too long. Please try again.' });
+    }
     return res.status(500).json({ error: err.message });
   }
 }

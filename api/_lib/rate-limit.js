@@ -24,6 +24,8 @@
 // A counter store that cannot be reached is a policy decision per tier:
 //   - content tiers (tts, summarize, webhook) fail open and log, because a reader losing a
 //     narration is worse than an unthrottled minute, and the work is billed per call anyway;
+//   - guest_summary fails closed with 503 RATE_LIMIT_UNAVAILABLE, because its single counter is
+//     the only thing stopping an anonymous caller from spending host-funded AI credits without limit;
 //   - auth_sensitive fails closed with 503 RATE_LIMIT_UNAVAILABLE, because sign-in is the one
 //     endpoint where "no limit" means "unlimited password guesses". Sign-in staying down while the
 //     store is broken is the safe direction for that trade.
@@ -44,6 +46,11 @@ export const TIERS = {
     ip: { limit: 20, windowSeconds: 60 },
     byok: { limit: 20, windowSeconds: 60 }
   },
+  // One host-funded guest preview summary per IP. The long window keeps the allowance real when a
+  // reader clears browser storage (the client counter is only UX), since the guest has no account.
+  guest_summary: {
+    ip: { limit: 1, windowSeconds: 365 * 24 * 60 * 60 }
+  },
   // Login, signup and password reset. The email ceiling is the real protection against
   // credential stuffing; the ip ceiling is loose enough for a campus NAT.
   auth_sensitive: {
@@ -61,6 +68,12 @@ export const TIERS = {
   // Shareable read-only Study Packs: 15 requests per minute per IP
   study_pack: {
     ip: { limit: 15, windowSeconds: 60 }
+  },
+  // Referral codes: a person shares a link a few times and redeems one code once. An account trying
+  // dozens of codes in an hour is guessing codes, not inviting friends.
+  referral: {
+    user: { limit: 10, windowSeconds: 60 * 60 },
+    ip: { limit: 30, windowSeconds: 60 * 60 }
   },
   // Page scans and diagram explanations. Reading a scanned chapter page by page is legitimate, so
   // this is a flood ceiling (not a per-sentence limit) that still stops a script from turning one

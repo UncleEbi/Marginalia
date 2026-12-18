@@ -180,6 +180,7 @@ export default async function handler(req, res) {
         apikey: key,
         Authorization: `Bearer ${bearer}`
       },
+      signal: AbortSignal.timeout(15_000),
       body: JSON.stringify(payload)
     });
 

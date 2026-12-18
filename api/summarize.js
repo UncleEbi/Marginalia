@@ -15,6 +15,7 @@ import { createClient } from '@supabase/supabase-js';
 import {
   isProActive, downgradeExpiredPro, FREE_SUMMARY_CREDITS, refreshProQuota
 } from '../lib/pro-plan.js';
+import { FREE_NEURAL_CHARS } from '../lib/pricing.js';
 import {
   AI_OPS_MONTHLY_COL, AI_OPS_TOPUP_COL, OPS_PER_SUMMARY, bothBucketsEmpty, deductAiOp, monthlyAllowance
 } from '../lib/quota-ops.js';
@@ -118,6 +119,7 @@ export default async function handler(req, res) {
   const token = req.headers.authorization?.replace(/^Bearer\s+/i, '');
 
   const isByok = Boolean(customOpenAiKey);
+  let isGuest = false;
   let db = null;
   let userId = null;
   let isPro = false;
@@ -130,9 +132,23 @@ export default async function handler(req, res) {
     // 1. Sign-in and quota, unless the user brings their own OpenAI key
     if (!isByok) {
       if (!token) {
-        throw new HttpError(401, 'No active session token. Please sign in.');
+        // First-run guest preview: the client tracks the single-use UX in IndexedDB, but the real
+        // one-summary allowance is this server counter keyed by IP. It spends host-funded OpenAI
+        // credits, so it fails closed when the counter store is unavailable.
+        if (body.guest === true) {
+          const gate = await enforceRateLimit(req, res, {
+            tier: 'guest_summary',
+            identifiers: [{ bucket: 'ip', value: clientIp(req) }],
+            failClosed: true
+          });
+          if (!gate.ok) return;
+          isGuest = true;
+        } else {
+          throw new HttpError(401, 'No active session token. Please sign in.');
+        }
       }
 
+      if (!isGuest) {
       const { url, key, hasServiceKey } = supabaseConfig();
       if (!url || !key) {
         throw new HttpError(500, 'Backend error: Supabase URL or Key is not configured. Add SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in Vercel.');
@@ -181,7 +197,7 @@ export default async function handler(req, res) {
           id: userId,
           email: user.email,
           summary_credits_remaining: FREE_SUMMARY_CREDITS,
-          neural_chars_remaining: 5000,
+          neural_chars_remaining: FREE_NEURAL_CHARS,
           tier: 'free'
         }, { onConflict: 'id', ignoreDuplicates: true });
         if (insertErr) throw new HttpError(500, 'Could not set up your account. Please try again.');
@@ -226,6 +242,7 @@ export default async function handler(req, res) {
       summariesTopup = deducted.topupRemaining;
       reservedOp = true;
       summariesRemaining = summariesMonthly + summariesTopup;
+      }
     } else {
       // BYOK summaries spend the reader's own OpenAI credits: limit the key fingerprint and the IP.
       const gate = await enforceRateLimit(req, res, {
@@ -269,6 +286,7 @@ export default async function handler(req, res) {
         'Authorization': `Bearer ${apiKey}`,
         'Content-Type': 'application/json'
       },
+      signal: AbortSignal.timeout(45_000),
       body: JSON.stringify({
         model,
         messages: [
@@ -290,14 +308,22 @@ export default async function handler(req, res) {
 
     return res.status(200).json({
       summary,
-      summaries_remaining: isByok ? null : summariesRemaining,
+      summaries_remaining: isByok ? null : (isGuest ? 0 : summariesRemaining),
       summaries_monthly: isByok ? null : Math.max(0, summariesMonthly),
       summaries_topup: isByok ? null : Math.max(0, summariesTopup),
       unlimited: isByok,
-      byok: isByok
+      byok: isByok,
+      guest: isGuest
     });
 
   } catch (err) {
+    if (err?.name === 'AbortError' || err?.name === 'TimeoutError') {
+      if (reservedOp) {
+        try { await refundAiOp(db, userId, summariesMonthly, summariesTopup); } catch (e) {}
+      }
+      console.error('Summarize timeout:', err?.message);
+      return res.status(504).json({ error: 'The summary took too long to generate. Please try again.' });
+    }
     // A summary the user never received must not cost them a credit (awaited: a serverless function can be frozen after it responds)
     if (reservedOp && !(err instanceof HttpError && err.status === 402)) {
       try {

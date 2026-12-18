@@ -422,6 +422,21 @@ header {
   box-shadow: 0 0 0 1px var(--accent);
 }
 
+.engine-tab .ui-icon { vertical-align: -0.15em; margin-right: 0.2rem; }
+
+.engine-badge {
+  display: inline-block;
+  margin-left: 0.25rem;
+  padding: 0.05rem 0.35rem;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  vertical-align: 1px;
+}
+
 .settings-sub-bar {
   display: flex;
   align-items: center;
@@ -1139,6 +1154,24 @@ button.dock-time:hover { color: var(--accent); }
   flex-direction: column;
 }
 
+/* Privacy and Terms are links, not actions, but they sit in the same column as the drawer rows. */
+a.drawer-nav-item {
+  color: inherit;
+  text-decoration: none;
+}
+
+.auth-legal-note {
+  font-size: 0.72rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+  margin: 0.75rem 0 0;
+}
+
+.auth-legal-note a {
+  color: var(--accent);
+  text-underline-offset: 2px;
+}
+
 .drawer-nav-item {
   display: flex;
   align-items: center;
@@ -1451,6 +1484,207 @@ button:not(:disabled):not(.player-btn-main):active {
   border-color: var(--accent);
 }
 
+/* Currency toggle shared by the profile and Upgrade dialogs. */
+.currency-toggle {
+  display: inline-flex;
+  align-self: flex-start;
+  gap: 0.2rem;
+  padding: 0.18rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-main);
+}
+.currency-toggle-btn {
+  border: none;
+  border-radius: 999px;
+  padding: 0.28rem 0.7rem;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.currency-toggle-btn.active {
+  background: var(--accent);
+  color: var(--btn-text, #fff);
+}
+
+.paywall-quota-summary {
+  margin: 0.55rem 0 0.6rem;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: var(--text-main);
+}
+
+.paywall-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.paywall-controls .pro-term-row {
+  flex: 1;
+  min-width: 190px;
+}
+
+.pro-term-row {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.save-badge {
+  display: inline-block;
+  margin-left: 0.25rem;
+  padding: 0.05rem 0.35rem;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.18);
+  color: #10b981;
+  font-size: 0.68rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.pricing-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.6rem;
+  align-items: stretch;
+}
+
+.pricing-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.75rem;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-main);
+  color: var(--text-main);
+  min-width: 0;
+}
+
+.pricing-card.pro-card {
+  border-color: var(--accent);
+  background: linear-gradient(160deg, rgba(56,189,248,0.08), rgba(168,85,247,0.08));
+}
+
+.pricing-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+  font-size: 0.86rem;
+  font-weight: 700;
+}
+
+.pricing-card-price {
+  font-size: 1.05rem;
+  font-weight: 800;
+  line-height: 1.25;
+}
+
+.pricing-card-sub {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.pricing-features {
+  list-style: none;
+  margin: 0.2rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.32rem;
+  font-size: 0.73rem;
+  line-height: 1.35;
+}
+
+.pricing-features li {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.45rem;
+  border-top: 1px dashed var(--border);
+  padding-top: 0.32rem;
+}
+
+.pricing-features li:first-child { border-top: none; padding-top: 0; }
+
+.pricing-feature-name { color: var(--text-muted); }
+.pricing-feature-value { text-align: right; font-weight: 600; }
+
+.pricing-current-quota {
+  margin-top: auto;
+  padding-top: 0.35rem;
+  border-top: 1px solid var(--border);
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--accent);
+  line-height: 1.4;
+}
+
+.pricing-cta {
+  width: 100%;
+  padding: 0.6rem 0.75rem;
+  border: none;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--btn-text, #fff);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+@media (max-width: 540px) {
+  .pricing-cards { grid-template-columns: 1fr; }
+}
+.pro-term-btn {
+  flex: 1;
+  padding: 0.45rem 0.5rem;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-main);
+  color: var(--text-main);
+  font: inherit;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pro-term-btn.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* One-tap sample audio on My Shelf. */
+.sample-now-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  width: 100%;
+  margin: 0.55rem 0 0.15rem;
+  padding: 0.65rem 0.85rem;
+  border: none;
+  border-radius: 9px;
+  background: var(--accent);
+  color: var(--btn-text, #fff);
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.sample-now-btn:hover { filter: brightness(1.05); }
+.sample-now-sub {
+  margin-bottom: 0.55rem;
+  text-align: center;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
 .pro-plan-label {
   min-width: 0;
 }
@@ -1514,6 +1748,94 @@ button:not(:disabled):not(.player-btn-main):active {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
+}
+
+/* Search doubles as the command palette. The mode tabs make the scope explicit before a query is
+   typed, so a reader never wonders whether they are searching the open page or the whole shelf. */
+.search-palette-card { max-width: 560px; }
+.search-mode-tabs {
+  display: flex;
+  gap: 0.35rem;
+  margin-bottom: 0.65rem;
+  padding: 0.2rem;
+  border-radius: 9px;
+  background: var(--bg-main);
+  border: 1px solid var(--border);
+}
+.search-mode-tab {
+  flex: 1;
+  min-height: 34px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.search-mode-tab.active {
+  background: var(--panel-bg);
+  color: var(--text-main);
+  box-shadow: 0 1px 3px rgba(0,0,0,0.12);
+}
+.search-palette-hint {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.library-result-type {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--accent);
+  text-transform: uppercase;
+}
+.library-result-snippet {
+  display: block;
+  line-height: 1.45;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.library-result-snippet mark {
+  background: var(--accent-soft);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 1px;
+}
+.command-result .shelf-card-title { color: var(--text-main); }
+.command-result .shelf-card-sub { color: var(--text-muted); }
+.search-result-active { border-color: var(--accent); background: var(--accent-soft); }
+
+/* Preflight estimates sit next to the action they describe: the reader sees the cost and time
+   before a long summary or export begins, not after a credit is spent. */
+.action-preflight {
+  margin: 0.65rem 0 0.35rem;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-main);
+  color: var(--text-main);
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+.action-preflight-sub {
+  margin-top: 0.25rem;
+  color: var(--text-muted);
+  font-size: 0.74rem;
+  line-height: 1.4;
+}
+.action-preflight.blocked {
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #ef4444;
+}
+.action-cap-usage {
+  margin-top: 0.55rem;
+  font-size: 0.72rem;
+  color: var(--text-muted);
 }
 
 .shelf-card {
@@ -1621,6 +1943,9 @@ button:not(:disabled):not(.player-btn-main):active {
   letter-spacing: 0.09em;
   text-transform: uppercase;
   color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .continue-card-title {
   font-size: 0.88rem;
@@ -1629,12 +1954,12 @@ button:not(:disabled):not(.player-btn-main):active {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* Wraps rather than truncating: on a 320px phone the shelf card is ~150px wide and the progress
+   line is the useful part of the card. */
 .continue-card-sub {
   font-size: 0.72rem;
+  line-height: 1.35;
   color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .continue-card .shelf-progress-track { margin-top: 0.25rem; }
 .continue-card-arrow {
@@ -1647,16 +1972,23 @@ button:not(:disabled):not(.player-btn-main):active {
 .continue-card-slot { padding: 0 0.55rem; }
 .continue-card-slot:empty { display: none; }
 
-/* The shelf's resume card and its delete control sit side by side; the card is itself a <button>,
-   so the delete control cannot live inside it. */
+/* The resume card is full width like the rows below it, and its delete control sits inside the
+   card's right edge. It is a sibling, not a child: the card is itself a <button>. */
 .shelf-resume-row {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
+  position: relative;
   margin-bottom: 0.6rem;
 }
-.shelf-resume-row .continue-card { margin: 0; }
-.shelf-resume-row .shelf-delete-btn { align-self: center; }
+.shelf-resume-row .continue-card {
+  margin: 0;
+  padding-right: 3.1rem;
+}
+.shelf-resume-row .continue-card-arrow { display: none; }
+.shelf-resume-row .shelf-delete-btn {
+  position: absolute;
+  top: 50%;
+  right: 0.45rem;
+  transform: translateY(-50%);
+}
 
 .drill-progress-track {
   display: block;

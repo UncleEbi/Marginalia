@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="parchment">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Privacy Policy — Marginalia</title>
+  <meta name="description" content="How Marginalia handles your documents, account data, AI requests and analytics: what stays on your device and what is stored when you sign in." />
+  <link rel="canonical" href="https://marginalia-rme.vercel.app/privacy.html" />
+  <meta name="theme-color" content="#f7f3eb" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
+  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="legal.css" />
+  <script>
+    try {
+      var __savedTheme = localStorage.getItem('marginalia_theme');
+      if (['parchment', 'light', 'sepia', 'dark', 'oled'].indexOf(__savedTheme) !== -1) {
+        document.documentElement.setAttribute('data-theme', __savedTheme);
+      }
+    } catch (e) { /* storage unavailable: keep the default */ }
+  </script>
+</head>
+<body class="legal-body">
+  <main class="legal-page">
+    <a class="legal-back" href="/">
+      <svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-arrow-left"/></svg>
+      Back to Marginalia
+    </a>
+
+    <h1>Privacy Policy</h1>
+    <p class="legal-meta">Last updated 30 November 2026 · Marginalia, marginalia2026@outlook.com</p>
+
+    <p>
+      Marginalia is a reading app. This page explains what happens to your documents, notes and
+      account data. The short version: your books are read on your device, and nothing leaves it
+      unless you sign in to sync or use an AI feature.
+    </p>
+
+    <hr class="legal-rule" />
+
+    <h2>What stays on your device</h2>
+    <p>
+      Without an account, everything you do lives in your browser's local database and storage:
+    </p>
+    <ul>
+      <li>The documents and PDFs you import, and the text extracted from them.</li>
+      <li>Bookmarks, margin notes, highlights, vocabulary and reading position.</li>
+      <li>The cached audio clips for text you have listened to.</li>
+      <li>Your chosen theme, and any API key you add yourself in Options.</li>
+    </ul>
+    <p>
+      None of this is uploaded unless you sign in (for sync) or use a feature that needs our servers
+      (AI summaries or cloud voices). You can remove a book and its data from My Shelf at any time.
+      Clearing your browser storage removes it all.
+    </p>
+
+    <h2>What we store if you create an account</h2>
+    <p>Signing in is optional and is handled by our authentication provider, Supabase. When you have an account we store:</p>
+    <ul>
+      <li>Your email address and a securely hashed password.</li>
+      <li>Your plan state and remaining trial or quota balances.</li>
+      <li>The sync data you choose to keep: book titles and reading positions, bookmarks, notes and highlights, and vocabulary.</li>
+    </ul>
+    <p>
+      Your book files themselves are not uploaded for sync — only the small records above, so a
+      position or note can follow you to another device.
+    </p>
+
+    <h2>AI summaries, image descriptions and cloud voices</h2>
+    <p>
+      When you use an AI feature, the text (or, for an image description, the image) needed for that
+      request is sent to the provider that performs it: OpenAI for summaries, image descriptions and
+      one voice option; Google and ElevenLabs for cloud voices. Those providers process the request
+      under their own terms. We do not use your content to train models, and we do not send anything
+      you have not asked us to process.
+    </p>
+    <p>
+      The on-device Studio voices run inside your browser. The text you listen to with them is never
+      uploaded.
+    </p>
+
+    <h2>Payments</h2>
+    <p>
+      Paid plans are billed through Paystack, and card details are entered with Paystack, not with
+      Marginalia. We receive confirmation of a payment and the plan it buys — never your card number.
+    </p>
+
+    <h2>Analytics</h2>
+    <p>
+      We measure page views with Vercel Web Analytics. It is cookieless and aggregated: it tells us
+      which pages are visited, roughly from where and on what kind of device. It does not build a
+      profile of you, does not follow you to other sites, and does not store a cookie or a
+      persistent identifier in your browser.
+    </p>
+
+    <h2>Cookies</h2>
+    <p>
+      Marginalia sets no cookies. A cookie may be set by Cloudflare Turnstile when it shows a
+      challenge during sign-in; that is a security check, not tracking.
+    </p>
+
+    <h2>Keeping and deleting data</h2>
+    <p>
+      Local data stays until you delete a book, clear your browser storage, or uninstall the app.
+      Account data stays while your account exists. To delete your account and the records synced to
+      it, email <a href="mailto:marginalia2026@outlook.com">marginalia2026@outlook.com</a> from the address on
+      the account, and we will remove it.
+    </p>
+
+    <h2>Security</h2>
+    <p>
+      The site is served over HTTPS, and account records are protected by row-level security so one
+      account cannot read another's. No system is perfect; if you believe your account has been
+      accessed without permission, contact us.
+    </p>
+
+    <h2>Children</h2>
+    <p>
+      Marginalia is not directed at children under 13, and we do not knowingly collect their data.
+    </p>
+
+    <h2>Changes</h2>
+    <p>
+      If this policy changes in a way that matters, the date at the top changes and the app will
+      point it out where the change is relevant.
+    </p>
+
+    <hr class="legal-rule" />
+    <p class="legal-meta">
+      Questions about this policy: <a href="mailto:marginalia2026@outlook.com">marginalia2026@outlook.com</a> ·
+      <a href="terms.html">Terms of Use</a>
+    </p>
+  </main>
+</body>
+</html>

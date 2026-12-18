@@ -11,6 +11,7 @@ const SHELL = [
   './',
   './index.html',
   './style.css',
+  './pricing.config.js',
   './app.js',
   './pdf-extract.js',
   './tts-worker.js',
@@ -22,7 +23,7 @@ const SHELL = [
   './icons/ui-sprite.svg'
 ];
 // Same-origin files that must revalidate on every load (navigation requests match by mode).
-const NETWORK_FIRST_PATHS = new Set(['/', '/index.html', '/style.css', '/app.js', '/pdf-extract.js', '/tts-worker.js']);
+const NETWORK_FIRST_PATHS = new Set(['/', '/index.html', '/style.css', '/pricing.config.js', '/app.js', '/pdf-extract.js', '/tts-worker.js']);
 const CDN_HOSTS = ['cdnjs.cloudflare.com', 'cdn.jsdelivr.net'];
 
 self.addEventListener('install', (e) => {
@@ -39,6 +40,14 @@ self.addEventListener('activate', (e) => {
       .then((keys) => Promise.all(keys.filter((k) => k !== VERSION).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
+});
+
+// Let the page ask a waiting worker to take over, so an update can be activated on demand
+// instead of leaving mixed old/new bundles running side by side.
+self.addEventListener('message', (event) => {
+  if (event && event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 // Share target handoff store in IndexedDB

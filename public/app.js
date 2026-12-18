@@ -41,6 +41,25 @@ if (SUPABASE_PROJECT_URL && !SUPABASE_PROJECT_URL.includes("your-project")) {
   } catch (err) {
     console.warn("Supabase init error:", err);
   }
+  // Keep the UI in sync with sign-in, sign-out and token refresh so a previous account's data,
+  // quotas or cached token never linger after the session changes.
+  try {
+    if (supabaseClient && supabaseClient.auth && typeof supabaseClient.auth.onAuthStateChange === 'function') {
+      supabaseClient.auth.onAuthStateChange((event, session) => {
+        if (event === 'SIGNED_OUT' || !session) {
+          localStorage.removeItem('marginalia_auth_token');
+          localStorage.removeItem('marginalia_auth_user');
+          try { setSyncOwner(''); } catch (e) { }
+          try { resetProfileModalPlaceholders(); } catch (e) { }
+          try { updateAuthBadge(); } catch (e) { }
+          try { renderSyncHealth(); } catch (e) { }
+        } else if (session && session.access_token) {
+          localStorage.setItem('marginalia_auth_token', session.access_token);
+          try { updateAuthBadge(); } catch (e) { }
+        }
+      });
+    }
+  } catch (e) { }
 }
 
 // --- VISION IMAGE CAP ---
@@ -58,7 +77,20 @@ if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
 
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('sw.js')
-      .then((reg) => { reg.update().catch(() => { }); }) // look for a new version on every launch
+      .then((reg) => {
+        reg.update().catch(() => { }); // look for a new version on every launch
+        // When a new version is found, activate it and reload so old/new bundles never mix.
+        reg.addEventListener('updatefound', () => {
+          const newWorker = reg.installing;
+          if (!newWorker) return;
+          newWorker.addEventListener('statechange', () => {
+            if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
+              if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+            }
+          });
+        });
+        if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+      })
       .catch((err) => console.warn('SW registration failed:', err));
   });
 
@@ -193,6 +225,8 @@ function setSyncOwner(userId) {
     if (activeSyncOwnerId) localStorage.setItem('marginalia_sync_owner', activeSyncOwnerId);
     else localStorage.removeItem('marginalia_sync_owner');
   } catch { }
+  // The shelf and bookmark labels describe what syncs, so they follow the account, not the page load.
+  try { applyStorageScopeLabels(); } catch { }
 }
 
 function recordOwnerId(record) {
@@ -242,60 +276,100 @@ async function saveByokKeys(openAiKey, elevenKey) {
 }
 
 
+// The schema lives here, not inline in the upgrade callback, so every step can be checked against
+// the stores that already exist. A returning reader's shelf is the only copy of their library: an
+// upgrade that throws aborts the versionchange transaction and leaves the app with no database at
+// all, so each step is written to be safe to run on a database that already has it.
+function upgradeBookshelfSchema(db, tx, oldVersion) {
+  const hasStore = (name) => db.objectStoreNames.contains(name);
+  // Safari has thrown on createIndex for an index that is already there, and a failed index must
+  // never be the reason a store (and its records) disappears.
+  const ensureLastAccessedIndex = (store) => {
+    try {
+      if (!store || !store.indexNames || store.indexNames.contains('lastAccessedAt')) return;
+      store.createIndex("lastAccessedAt", "lastAccessedAt", { unique: false });
+    } catch (err) {
+      console.warn('Could not add the lastAccessedAt index:', err);
+    }
+  };
+
+  if (!hasStore('books')) db.createObjectStore('books', { keyPath: 'id', autoIncrement: true });
+  if (!hasStore('bookmarks')) db.createObjectStore('bookmarks', { keyPath: 'id', autoIncrement: true });
+  if (!hasStore('annotations')) db.createObjectStore('annotations', { keyPath: 'id', autoIncrement: true });
+  if (!hasStore('vocabulary')) db.createObjectStore('vocabulary', { keyPath: 'id', autoIncrement: true });
+  if (!hasStore('audio_cache')) {
+    ensureLastAccessedIndex(db.createObjectStore("audio_cache", { keyPath: "cacheKey" }));
+  } else if (tx) {
+    // The store can exist from a build that never created the LRU index; the cache reads by index,
+    // so it has to be repaired here instead of throwing on the first playback.
+    try {
+      ensureLastAccessedIndex(tx.objectStore('audio_cache'));
+    } catch (err) {
+      console.warn('Could not open the audio cache during upgrade:', err);
+    }
+  }
+  if (!hasStore('pdf_binaries')) db.createObjectStore("pdf_binaries", { keyPath: "title" });
+  // The offline library index and saved summaries are derived data, but they live in the same
+  // versioned database so a search works with no network and a summary survives a reload. Both
+  // are created idempotently like every other store: an interrupted upgrade may already have them.
+  if (!hasStore('search_index')) db.createObjectStore('search_index', { keyPath: 'key' });
+  if (!hasStore('summaries')) db.createObjectStore('summaries', { keyPath: 'key' });
+
+  // v3 and older kept the raw PDF inside the book record, so opening My Shelf cloned every
+  // multi-megabyte file. Move the binaries out once, and only while an old shelf can still hold one:
+  // the sweep is skipped for fresh installs and for shelves that were already migrated.
+  if (tx && oldVersion > 0 && oldVersion < 4 && hasStore('books') && hasStore('pdf_binaries')) {
+    const booksStore = tx.objectStore('books');
+    const pdfStore = tx.objectStore('pdf_binaries');
+    booksStore.openCursor().onsuccess = (event) => {
+      const cursor = event.target.result;
+      if (!cursor) return;
+      const book = cursor.value;
+      if (book && book.originalPdf && typeof book.title === 'string') {
+        pdfStore.put({ title: book.title, buffer: book.originalPdf });
+        delete book.originalPdf;
+        book.hasPdf = true;
+        cursor.update(book);
+      }
+      cursor.continue();
+    };
+  }
+}
+
 function initIndexedDB() {
   return new Promise((resolve) => {
     if (typeof indexedDB === 'undefined') return resolve(null);
+    if (dbInstance) return resolve(dbInstance);
     try {
       const req = indexedDB.open(DB_NAME, DB_VERSION);
       req.onupgradeneeded = (e) => {
-        const db = e.target.result;
-        if (!db.objectStoreNames.contains("books")) {
-          db.createObjectStore("books", { keyPath: "id", autoIncrement: true });
-        }
-        if (!db.objectStoreNames.contains("bookmarks")) {
-          db.createObjectStore("bookmarks", { keyPath: "id", autoIncrement: true });
-        }
-        if (!db.objectStoreNames.contains("annotations")) {
-          db.createObjectStore("annotations", { keyPath: "id", autoIncrement: true });
-        }
-        if (!db.objectStoreNames.contains("vocabulary")) {
-          db.createObjectStore("vocabulary", { keyPath: "id", autoIncrement: true });
-        }
-        if (!db.objectStoreNames.contains("audio_cache")) {
-          const audioStore = db.createObjectStore("audio_cache", { keyPath: "cacheKey" });
-          audioStore.createIndex("lastAccessedAt", "lastAccessedAt", { unique: false });
-        }
-        if (!db.objectStoreNames.contains("pdf_binaries")) {
-          db.createObjectStore("pdf_binaries", { keyPath: "title" });
-        }
-        // v6: BYOK API keys live here, not in localStorage (see loadByokKeys/saveByokKeys).
-        if (!db.objectStoreNames.contains("byok_keys")) {
-          db.createObjectStore("byok_keys", { keyPath: "name" });
-        }
-        // v3 and older kept the raw PDF inside the book record, so opening My Shelf cloned every
-        // multi-megabyte file. Move the binaries out once, during the upgrade.
-        if (db.objectStoreNames.contains("books")) {
-          const booksStore = e.target.transaction.objectStore("books");
-          const pdfStore = e.target.transaction.objectStore("pdf_binaries");
-          booksStore.openCursor().onsuccess = (event) => {
-            const cursor = event.target.result;
-            if (!cursor) return;
-            const book = cursor.value;
-            if (book && book.originalPdf && typeof book.title === 'string') {
-              pdfStore.put({ title: book.title, buffer: book.originalPdf });
-              delete book.originalPdf;
-              book.hasPdf = true;
-              cursor.update(book);
-            }
-            cursor.continue();
-          };
+        try {
+          upgradeBookshelfSchema(e.target.result, e.target.transaction, Number(e.oldVersion) || 0);
+        } catch (err) {
+          // Keep the connection alive: the stores that were created before the failure stay usable,
+          // and the reader gets a working shelf instead of a dead database.
+          console.error('Could not upgrade the local bookshelf:', err);
         }
       };
       req.onsuccess = (e) => {
-        dbInstance = e.target.result;
+        const db = e.target.result;
+        dbInstance = db;
+        // Another tab is upgrading the schema: give up this connection instead of blocking it, so
+        // the other tab's upgrade is not stuck open (which is how a shelf gets half-migrated).
+        db.onversionchange = () => {
+          try { db.close(); } catch { }
+          if (dbInstance === db) dbInstance = null;
+        };
+        db.onclose = () => { if (dbInstance === db) dbInstance = null; };
         resolve(dbInstance);
       };
       req.onerror = () => resolve(null);
+      // A second tab is still holding an old connection. Resolve instead of hanging the caller; the
+      // next call retries once that tab lets go.
+      req.onblocked = () => {
+        console.warn('The local bookshelf is open in another tab; retrying after it closes.');
+        resolve(null);
+      };
     } catch (err) {
       resolve(null);
     }
@@ -308,12 +382,130 @@ async function withIdbStore(storeName, mode, callback, fallbackValue = null) {
   return new Promise((resolve) => {
     try {
       const tx = dbInstance.transaction([storeName], mode);
+      // A full disk aborts the transaction after the caller's own success handler is set, so the
+      // report has to hang off the transaction too, not just off the individual request.
+      if (typeof tx.addEventListener === 'function') {
+        tx.addEventListener('abort', () => reportStorageWriteError(tx.error));
+        tx.addEventListener('error', (event) => reportStorageWriteError(event && event.target && event.target.error));
+      }
       const store = tx.objectStore(storeName);
       callback(store, tx, resolve);
-    } catch {
+    } catch (err) {
+      reportStorageWriteError(err);
       resolve(fallbackValue);
     }
   });
+}
+
+// Small on-device settings/preferences database. Kept separate from the bookshelf database so
+// first-run flags and the guest-summary counter never change the shelf schema or its backup.
+const META_DB_NAME = 'MarginaliaMetaDB';
+const META_STORE_NAME = 'meta';
+// Shared pricing/limits config (public/pricing.config.js). The fallback mirrors it for test and
+// offline environments where the config script has not run.
+const PRICING = window.MARGINALIA_PRICING || {
+  currency: { default: 'USD', home: 'NGN' },
+  currencies: ['NGN', 'USD'],
+  free: { id: 'free', name: 'Free Reader', price: { NGN: 0, USD: 0 }, neuralCharsTrial: 15000, summaryTotal: 3 },
+  pro: {
+    id: 'pro', name: 'Marginalia Pro', foundingRate: true,
+    prices: {
+      NGN: { monthly: 2400, yearly: 19900, yearlySavingsPct: 31 },
+      USD: { monthly: 6.99, yearly: 49, yearlySavingsPct: 42 }
+    },
+    neuralCharsPerMonth: 300000,
+    summariesPerMonth: 150
+  },
+  checkoutEnvKeys: {
+    NGN: { monthly: 'PAYSTACK_MONTHLY_NGN_URL', yearly: 'PAYSTACK_YEARLY_NGN_URL' },
+    USD: { monthly: 'GLOBAL_MONTHLY_USD_URL', yearly: 'GLOBAL_YEARLY_USD_URL' }
+  }
+};
+const FREE_NEURAL_CHARS = PRICING.free.neuralCharsTrial;
+const FREE_SUMMARY_CREDITS = PRICING.free.summaryTotal;
+const PRO_NEURAL_CHARS = PRICING.pro.neuralCharsPerMonth;
+const PRO_SUMMARY_CREDITS = PRICING.pro.summariesPerMonth;
+const SAMPLE_REMOVED_KEY = 'sample_doc_removed';
+const GUEST_SUMMARY_USED_KEY = 'guest_summary_used';
+// Guests get one preview summary before the sign-in wall. A signed-in Free Reader account has the
+// three free summaries from the shared pricing config.
+const GUEST_SUMMARY_LIMIT = 1;
+
+function openMetaDb() {
+  return new Promise((resolve) => {
+    if (typeof indexedDB === 'undefined') return resolve(null);
+    try {
+      const req = indexedDB.open(META_DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        try {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(META_STORE_NAME)) {
+            db.createObjectStore(META_STORE_NAME, { keyPath: 'key' });
+          }
+        } catch { }
+      };
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+      req.onblocked = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function metaDbHasStore(db) {
+  return Boolean(db && db.objectStoreNames && typeof db.objectStoreNames.contains === 'function' && db.objectStoreNames.contains(META_STORE_NAME));
+}
+
+async function metaRead(key) {
+  const db = await openMetaDb();
+  if (!metaDbHasStore(db)) return { ok: false, value: null };
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction([META_STORE_NAME], 'readonly');
+      const store = tx.objectStore(META_STORE_NAME);
+      if (!store || typeof store.get !== 'function') return resolve({ ok: false, value: null });
+      const req = store.get(key);
+      req.onsuccess = () => resolve({ ok: true, value: req.result ? req.result.value : null });
+      req.onerror = () => resolve({ ok: false, value: null });
+    } catch {
+      resolve({ ok: false, value: null });
+    }
+  });
+}
+
+async function metaWrite(key, value) {
+  const db = await openMetaDb();
+  if (!metaDbHasStore(db)) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction([META_STORE_NAME], 'readwrite');
+      const store = tx.objectStore(META_STORE_NAME);
+      if (!store || typeof store.put !== 'function') return resolve(false);
+      store.put({ key, value });
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+async function metaGet(key) {
+  const result = await metaRead(key);
+  return result.ok ? result.value : null;
+}
+
+async function getGuestSummaryState() {
+  const result = await metaRead(GUEST_SUMMARY_USED_KEY);
+  const used = result.ok ? Math.max(0, Number(result.value) || 0) : 0;
+  return { used, remaining: Math.max(0, GUEST_SUMMARY_LIMIT - used) };
+}
+
+async function markGuestSummaryUsed() {
+  const state = await getGuestSummaryState();
+  await metaWrite(GUEST_SUMMARY_USED_KEY, state.used + 1);
 }
 
 function encodeMonoWavBuffer(pcmData, sampleRate = 22050) {
@@ -465,7 +657,31 @@ async function saveAudioToIdbCache(cacheKey, blob, engine = '') {
     try {
       const tx = dbInstance.transaction(['audio_cache'], 'readwrite');
       const store = tx.objectStore('audio_cache');
-      const index = store.index('lastAccessedAt');
+      // A cache write that fills the disk is dropped quietly: the reader is mid-sentence, and the
+      // shelf's own quota warning is the one they can act on. The LRU index may also be missing on
+      // a shelf that predates it, in which case the cache simply keeps no accounting.
+      const noteQuota = (err) => {
+        if (isQuotaExceededError(err)) console.warn('Audio cache write skipped: this device is full.');
+      };
+      if (typeof tx.addEventListener === 'function') tx.addEventListener('abort', () => noteQuota(tx.error));
+      let index = null;
+      try { index = store.index('lastAccessedAt'); } catch (err) { index = null; }
+      const write = () => {
+        try {
+          store.put({ cacheKey, engine: engine || '', blob, sizeBytes, lastAccessedAt: Date.now() });
+          // The first cached clip is what turns the studio into an offline player, so this is a
+          // sensible moment to ask the browser to keep the cache (and the shelf) on the device.
+          requestPersistentStorage();
+          resolve(true);
+        } catch (err) {
+          noteQuota(err);
+          resolve(false);
+        }
+      };
+      if (!index) {
+        write();
+        return;
+      }
 
       let totalSize = sizeBytes;
       const entries = [];
@@ -485,25 +701,12 @@ async function saveAudioToIdbCache(cacheKey, blob, engine = '') {
               totalSize -= entry.size;
             }
           }
-          store.put({
-            cacheKey,
-            engine: engine || '',
-            blob,
-            sizeBytes,
-            lastAccessedAt: Date.now()
-          });
-          resolve(true);
+          write();
         }
       };
-      cursorReq.onerror = () => {
-        try {
-          store.put({ cacheKey, engine: engine || '', blob, sizeBytes, lastAccessedAt: Date.now() });
-          resolve(true);
-        } catch {
-          resolve(false);
-        }
-      };
-    } catch {
+      cursorReq.onerror = write;
+    } catch (err) {
+      noteQuota(err);
       resolve(false);
     }
   });
@@ -512,36 +715,67 @@ async function saveAudioToIdbCache(cacheKey, blob, engine = '') {
 async function saveBookToShelf(title, pages, chapters = [], options = {}) {
   try {
     if (!dbInstance) await initIndexedDB();
-    if (!dbInstance) return;
+    if (!dbInstance) return false;
     // The binary lives in its own store so shelf reads never touch it.
-    if (options && options.originalPdf) await savePdfBinaryToDB(title, options.originalPdf);
-    const tx = dbInstance.transaction(["books"], "readwrite");
-    const store = tx.objectStore("books");
-    const req = store.getAll();
-    req.onsuccess = () => {
-      const existing = (req.result || []).find(b => b.title === title);
-      if (existing) {
-        existing.pages = pages;
-        existing.chapters = chapters;
-        existing.updatedAt = Date.now();
-        delete existing.originalPdf;
-        if (options && options.originalPdf) existing.hasPdf = true;
-        store.put(existing);
-      } else {
-        const bookDoc = {
-          title,
-          pages,
-          chapters,
-          currentPage: 0,
-          currentSentenceIdx: 0,
-          updatedAt: Date.now(),
-          hasPdf: Boolean(options && options.originalPdf)
-        };
-        store.add(bookDoc);
+    if (options && options.originalPdf) {
+      const pdfOk = await savePdfBinaryToDB(title, options.originalPdf);
+      if (!pdfOk) {
+        try { await deletePdfBinaryFromDB(title); } catch (e) { }
+        return false;
       }
-    };
+    }
+    return await new Promise((resolve) => {
+      const tx = dbInstance.transaction(["books"], "readwrite");
+      if (typeof tx.addEventListener === 'function') {
+        // Quota is only known once the write is attempted. Roll back the orphaned PDF binary on
+        // failure so a half-written import never leaves a dead shelf entry behind.
+        tx.addEventListener('abort', () => {
+          reportStorageWriteError(tx.error);
+          try { deletePdfBinaryFromDB(title); } catch (e) { }
+          try { deleteBookFromShelfByTitle(title); } catch (e) { }
+        });
+        tx.addEventListener('error', (event) => {
+          const err = event && event.target && event.target.error;
+          reportStorageWriteError(err);
+          try { deletePdfBinaryFromDB(title); } catch (e) { }
+          try { deleteBookFromShelfByTitle(title); } catch (e) { }
+        });
+      }
+      const store = tx.objectStore("books");
+      const req = store.getAll();
+      req.onsuccess = () => {
+        const existing = (req.result || []).find(b => b.title === title);
+        if (existing) {
+          existing.pages = pages;
+          existing.chapters = chapters;
+          existing.updatedAt = Date.now();
+          delete existing.originalPdf;
+          if (options && options.originalPdf) existing.hasPdf = true;
+          store.put(existing);
+        } else {
+          const bookDoc = {
+            title,
+            pages,
+            chapters,
+            currentPage: 0,
+            currentSentenceIdx: 0,
+            updatedAt: Date.now(),
+            hasPdf: Boolean(options && options.originalPdf)
+          };
+          store.add(bookDoc);
+        }
+      };
+      req.onerror = () => resolve(false);
+      tx.oncomplete = () => { invalidateLibrarySearchIndex().catch(() => { }); resolve(true); };
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
+    });
   } catch (err) {
     console.warn("Storage warning:", err);
+    reportStorageWriteError(err);
+    try { await deletePdfBinaryFromDB(title); } catch (e) { }
+    try { await deleteBookFromShelfByTitle(title); } catch (e) { }
+    return false;
   }
 }
 
@@ -682,10 +916,83 @@ async function deleteBookFromShelf(bookId, title = null) {
   if (title) deletePdfBinaryFromDB(title);
   return withIdbStore('books', 'readwrite', (store, tx, resolve) => {
     store.delete(bookId);
-    tx.oncomplete = () => resolve(true);
+    tx.oncomplete = () => { invalidateLibrarySearchIndex().catch(() => { }); resolve(true); };
     tx.onerror = () => resolve(false);
     tx.onabort = () => resolve(false);
   }, false);
+}
+
+// Remove every shelf entry (and its orphaned PDF binary) for a title. Used to roll back a
+// partially imported or failed-to-save document so My Shelf never shows a dead, unopenable book.
+async function deleteBookFromShelfByTitle(title) {
+  if (!title) return false;
+  try { await deletePdfBinaryFromDB(title); } catch (e) { }
+  return withIdbStore('books', 'readwrite', (store, tx, resolve) => {
+    const req = store.getAll();
+    req.onsuccess = () => {
+      const books = Array.isArray(req.result) ? req.result : [];
+      for (const book of books) {
+        if (book && book.title === title) store.delete(book.id);
+      }
+    };
+    tx.oncomplete = () => { invalidateLibrarySearchIndex().catch(() => { }); resolve(true); };
+    tx.onerror = () => resolve(false);
+    tx.onabort = () => resolve(false);
+  }, false);
+}
+
+// Alias kept for callers/tests that name the rollback step differently.
+const cleanupFailedDocumentImport = deleteBookFromShelfByTitle;
+const rollbackPartialBookImport = deleteBookFromShelfByTitle;
+
+// Put the sample on an empty shelf once. Requires the meta store to answer, so a test or browser
+// with no working IndexedDB never receives a fake shelf entry.
+async function seedSampleDocumentIfNeeded() {
+  try {
+    const removed = await metaRead(SAMPLE_REMOVED_KEY);
+    if (!removed.ok || removed.value) return null;
+    const books = await getAllBooksFromShelf();
+    const existing = books.find((book) => book && book.title === SAMPLE_DOC_TITLE);
+    if (existing) return existing;
+    if (books.length > 0) return null;
+    const saved = await saveBookToShelf(SAMPLE_DOC_TITLE, SAMPLE_DOC_PAGES, SAMPLE_DOC_CHAPTERS, {});
+    if (!saved) return null;
+    return {
+      title: SAMPLE_DOC_TITLE,
+      pages: SAMPLE_DOC_PAGES,
+      chapters: SAMPLE_DOC_CHAPTERS,
+      currentPage: 0,
+      currentSentenceIdx: 0
+    };
+  } catch {
+    return null;
+  }
+}
+
+// One tap: open the sample and start word-by-word karaoke audio immediately.
+async function openSampleNow() {
+  const books = await getAllBooksFromShelf();
+  let sample = books.find((book) => book && book.title === SAMPLE_DOC_TITLE) || null;
+  if (!sample) {
+    // An explicit tap may bring the sample back after deletion; it stays dismissed on later loads.
+    await metaWrite(SAMPLE_REMOVED_KEY, false);
+    await saveBookToShelf(SAMPLE_DOC_TITLE, SAMPLE_DOC_PAGES, SAMPLE_DOC_CHAPTERS, {});
+    sample = (await getAllBooksFromShelf()).find((book) => book && book.title === SAMPLE_DOC_TITLE) || null;
+  }
+  const book = sample || {
+    title: SAMPLE_DOC_TITLE,
+    pages: SAMPLE_DOC_PAGES,
+    chapters: SAMPLE_DOC_CHAPTERS,
+    currentPage: 0,
+    currentSentenceIdx: 0
+  };
+  await openShelfBook(book);
+  currentPage = 0;
+  currentSentenceIdx = 0;
+  renderPage(0);
+  isPlaying = true;
+  if (activeEngine !== 'browser' && typeof unlockAudioForIOS === 'function') unlockAudioForIOS();
+  playCurrentSentence();
 }
 
 // ==============================
@@ -1187,38 +1494,125 @@ async function syncBookmarksFromCloud() {
 // way it is best-effort: a refusal only means the browser is still free to evict. Asked once per
 // page load, because the browser remembers its own answer.
 let storagePersistSettled = false;
+// null = not known yet, true = the browser promised to keep the shelf, false = it may evict it.
+let storagePersistedState = null;
 
 async function requestPersistentStorage() {
-  if (storagePersistSettled) return false;
+  if (storagePersistSettled) return storagePersistedState === true;
   try {
-    if (!navigator.storage || typeof navigator.storage.persist !== 'function') return false;
-    const granted = await navigator.storage.persist();
+    if (!navigator.storage || typeof navigator.storage.persist !== 'function') {
+      storagePersistSettled = true;
+      return false;
+    }
+    const persisted = Boolean(await navigator.storage.persist());
+    storagePersistedState = persisted;
     storagePersistSettled = true;
-    return Boolean(granted);
+    return persisted;
   } catch (err) {
     return false;
   }
 }
 
-async function reportStorageUsage() {
-  const note = document.getElementById('shelfStorageNote');
-  if (!note) return;
-  try {
-    if (!navigator.storage || typeof navigator.storage.estimate !== 'function') {
-      note.textContent = '';
-      return;
-    }
-    const { usage } = await navigator.storage.estimate();
-    const bytes = Number(usage);
-    if (!Number.isFinite(bytes) || bytes <= 0) {
-      note.textContent = '';
-      return;
-    }
-    const mb = bytes / (1024 * 1024);
-    note.textContent = 'Using ' + (mb >= 10 ? Math.round(mb) : mb.toFixed(1)) + ' MB of device storage.';
-  } catch (err) {
-    note.textContent = '';
+// A full device is the one storage failure a reader can fix, so it always gets a sentence telling
+// them how. Everything else stays in the console.
+const STORAGE_FULL_MESSAGE = 'This device is full, so Marginalia could not save that. Delete a book from My Shelf or free some space, then try again — nothing already saved was lost.';
+
+function isQuotaExceededError(err) {
+  if (!err) return false;
+  return err.name === 'QuotaExceededError'
+    || err.name === 'NS_ERROR_DOM_QUOTA_REACHED'
+    || err.code === 22
+    || err.code === 1014;
+}
+
+let lastStorageFullNoticeAt = 0;
+
+// Returns true when the failure was a full disk. The toast is throttled so a restore that fails
+// across several stores (and the sync that follows it) does not stack four identical messages.
+function reportStorageWriteError(err) {
+  if (!isQuotaExceededError(err)) return false;
+  console.warn('Local storage is full:', err);
+  const now = Date.now();
+  if (now - lastStorageFullNoticeAt >= 8000) {
+    lastStorageFullNoticeAt = now;
+    try { showToast(STORAGE_FULL_MESSAGE); } catch { }
+    try { reportStorageUsage(); } catch { }
   }
+  return true;
+}
+
+function formatBytes(bytes) {
+  const mb = Number(bytes) / (1024 * 1024);
+  if (!Number.isFinite(mb) || mb <= 0) return '0 MB';
+  if (mb >= 1024) return (mb / 1024).toFixed(1) + ' GB';
+  return (mb >= 10 ? Math.round(mb) : mb.toFixed(1)) + ' MB';
+}
+
+// Pure: the one line under My Shelf that says how much room is left and whether the browser has
+// promised to keep it. Split out so the wording can be tested without a browser.
+function describeStorageUsage(estimate) {
+  const { usage, quota, persisted } = estimate || {};
+  const parts = [];
+  const usedBytes = Number(usage);
+  const quotaBytes = Number(quota);
+  if (Number.isFinite(usedBytes) && usedBytes > 0) {
+    if (Number.isFinite(quotaBytes) && quotaBytes > 0) {
+      parts.push('Using ' + formatBytes(usedBytes) + ' of the ' + formatBytes(quotaBytes) + ' this browser allows Marginalia.');
+      if (usedBytes / quotaBytes >= 0.8) parts.push('Almost full — delete a book or export a backup.');
+    } else {
+      parts.push('Using ' + formatBytes(usedBytes) + ' of device storage.');
+    }
+  }
+  if (persisted === true) parts.push('This browser will not clear the shelf on its own.');
+  else if (persisted === false) parts.push('The browser may clear this data if the device runs low on space — keep a backup.');
+  return parts.join(' ');
+}
+
+async function reportStorageUsage() {
+  try {
+    const note = typeof document !== 'undefined' ? document.getElementById('shelfStorageNote') : null;
+    if (!note) return;
+    let usage = 0;
+    let quota = 0;
+    if (navigator.storage && typeof navigator.storage.estimate === 'function') {
+      const estimate = (await navigator.storage.estimate()) || {};
+      usage = Number(estimate.usage);
+      quota = Number(estimate.quota);
+    }
+    if (storagePersistedState === null && navigator.storage && typeof navigator.storage.persisted === 'function') {
+      try { storagePersistedState = Boolean(await navigator.storage.persisted()); } catch { }
+    }
+    note.textContent = describeStorageUsage({ usage, quota, persisted: storagePersistedState });
+  } catch (err) {
+    // Reporting is best-effort: a browser without the Storage API simply shows nothing.
+  }
+}
+
+// What stays on this device and what follows the account, in one place so the shelf and the bookmark
+// list can never tell the reader two different stories.
+function storageScopeLabels(signedIn) {
+  if (signedIn) {
+    return {
+      shelf: 'Books and files stay on this device. Your reading position, bookmarks and notes sync with your account.',
+      bookmarks: 'Bookmarks and their quoted sentences sync with your account, so they follow you to your other devices. Your books stay on this device.',
+      bookmarkBadge: 'Synced'
+    };
+  }
+  return {
+    shelf: 'Everything in My Shelf stays on this device and never leaves it. Sign in to sync your reading position, bookmarks and notes.',
+    bookmarks: 'Bookmarks are saved on this device only. Sign in to sync them with your account.',
+    bookmarkBadge: 'Device only'
+  };
+}
+
+function applyStorageScopeLabels() {
+  const labels = storageScopeLabels(Boolean(activeSyncOwnerId));
+  const shelfNote = document.getElementById('shelfSyncNote');
+  if (shelfNote) shelfNote.textContent = labels.shelf;
+  const marksNote = document.getElementById('bookmarksScopeNote');
+  if (marksNote) marksNote.textContent = labels.bookmarks;
+  const marksBadge = document.getElementById('bookmarksScopeBadge');
+  if (marksBadge) marksBadge.textContent = labels.bookmarkBadge;
 }
 
 // Pure: the exact file contents. IndexedDB ids are dropped because they are per-device counters;
@@ -1403,6 +1797,12 @@ async function writeRecords(storeName, records) {
   return new Promise((resolve) => {
     try {
       const tx = dbInstance.transaction([storeName], "readwrite");
+      if (typeof tx.addEventListener === 'function') {
+        // A restore can be bigger than the free space left; the transaction aborts as a whole, so
+        // nothing is half-written and the reader is told to free up room instead.
+        tx.addEventListener('abort', () => reportStorageWriteError(tx.error));
+        tx.addEventListener('error', (event) => reportStorageWriteError(event && event.target && event.target.error));
+      }
       const store = tx.objectStore(storeName);
       for (const record of records || []) {
         const copy = { ...record };
@@ -1412,6 +1812,7 @@ async function writeRecords(storeName, records) {
       tx.oncomplete = () => resolve(true);
       tx.onerror = () => resolve(false);
     } catch (err) {
+      reportStorageWriteError(err);
       resolve(false);
     }
   });
@@ -1488,6 +1889,8 @@ async function importLibraryBackup(file) {
       return;
     }
     showToast('Restored ' + merged.added + ' new book(s), updated ' + merged.updated + ', ' + newAnnotations + ' note(s), ' + newWords + ' word(s).');
+    // A restore is exactly the shelf worth protecting from eviction.
+    requestPersistentStorage().then(() => reportStorageUsage());
     await showShelfModal('shelf');
   } catch (err) {
     console.error('Backup import failed:', err);
@@ -1505,15 +1908,15 @@ async function startPaystackCheckout(planId = null) {
       alert('Please sign in first so your Pro upgrade can be linked to your account.');
       return;
     }
-    // Only a plan id is sent: the server owns every price, so the UI can never disagree with
-    // what Paystack actually charges.
+    // Send the plan and the currency shown in the modal. The server still owns the price for that
+    // currency, so the fallback Paystack charge matches what the reader saw.
     const res = await fetch('/api/paystack-init', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${token}`
       },
-      body: JSON.stringify(planId ? { plan: planId } : {})
+      body: JSON.stringify({ ...(planId ? { plan: planId } : {}), currency: getProCurrency() })
     });
 
     const data = await res.json();
@@ -1531,6 +1934,13 @@ async function startPaystackCheckout(planId = null) {
 // Handler triggered by the upgrade buttons (requires a signed-in account so the payment can be linked)
 async function initiateProUpgrade(planId = null) {
   try {
+    // Environment-driven placeholder checkout links take priority when configured.
+    const directUrl = getProCheckoutUrl(getProCurrency(), proBillingTerm);
+    if (directUrl) {
+      closeModalById('paywallModal');
+      window.location.href = directUrl;
+      return;
+    }
     if (!supabaseClient) { authModal.style.display = 'flex'; return; }
     const { data: { session } } = await supabaseClient.auth.getSession();
     if (!session?.user) {
@@ -1562,7 +1972,7 @@ async function startRefillCheckout(packId) {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${token}`
       },
-      body: JSON.stringify({ pack_id: packId })
+      body: JSON.stringify({ pack_id: packId, currency: getProCurrency() })
     });
 
     const data = await res.json();
@@ -1577,11 +1987,22 @@ async function startRefillCheckout(packId) {
   }
 }
 
+// Refill packs for the currency currently selected in the modal, so the displayed price matches
+// the currency sent to checkout.
+function refillPacksForSelectedCurrency(data) {
+  const code = getProCurrency();
+  const byCurrency = data && data.refill_packs_by_currency;
+  const packs = (byCurrency && Array.isArray(byCurrency[code]))
+    ? byCurrency[code]
+    : ((data && data.refill_packs) || []);
+  return packs.filter((pack) => !pack.currency || pack.currency === code);
+}
+
 // When price data cannot be loaded, keep one plain upgrade option and, if refill packs exist for
 // this currency, one plain refill option so the user can still top up.
 async function renderPaywallFallback(list) {
   const data = await fetchProPlans();
-  const packs = (data && data.refill_packs) || [];
+  const packs = refillPacksForSelectedCurrency(data);
 
   if (!data) {
     const btn = document.createElement('button');
@@ -1628,26 +2049,11 @@ function isProActiveClient(profile) {
   return Number.isFinite(exp) && exp > Date.now();
 }
 
-// Monthly allowances of the paid tiers (mirrors TIERS in lib/pro-plan.js). The server seeds the
-// balances at purchase; these only label their denominators, so a paid account is never shown
-// against the 5,000-character free allowance.
-const PLAN_ALLOWANCES = {
-  student: { name: 'Student Pass', neuralChars: 15000, summaries: 50 },
-  studio: { name: 'Pro Studio', neuralChars: 100000, summaries: 50 }
-};
-
-// What the account bought, named for this market: "Student Pass" in Nigeria, "Reader" elsewhere.
-// The server sends both names with the price list, so the map above is only a fallback for the
-// moment before that call returns.
-function planTierName(tierId, fallback) {
-  const plan = proPlansCache?.plans?.find((p) => p.tier === tierId);
-  return plan?.tier_label || fallback;
-}
-
-// The allowance an account actually bought, or null for free and expired accounts.
+// The allowance an account actually has, or null for free and expired accounts. All paid plans
+// use the same Marginalia Pro allowance; legacy pro_tier values do not change it.
 function planAllowance(profile) {
   if (!isProActiveClient(profile)) return null;
-  return PLAN_ALLOWANCES[profile.pro_tier] || null;
+  return { name: PRICING.pro.name, neuralChars: PRO_NEURAL_CHARS, summaries: PRO_SUMMARY_CREDITS };
 }
 
 // --- PRO PLANS (every price comes from the server; the UI never invents one) ---
@@ -1667,103 +2073,238 @@ async function fetchProPlans() {
   }
 }
 
-function planById(data, planId) {
-  if (!data || !data.plans) return null;
-  return data.plans.find((p) => p.id === planId)
-    || data.plans.find((p) => p.id === data.default_plan)
-    || data.plans[0];
+// --- DUAL-CURRENCY PRO PRICING ---
+// Prices come from the shared pricing config so display and quota checks use the same numbers.
+const PRO_PRICING = {
+  NGN: {
+    code: 'NGN', symbol: '₦',
+    monthly: PRICING.pro.prices.NGN.monthly,
+    yearly: PRICING.pro.prices.NGN.yearly,
+    savingsPct: PRICING.pro.prices.NGN.yearlySavingsPct
+  },
+  USD: {
+    code: 'USD', symbol: '$',
+    monthly: PRICING.pro.prices.USD.monthly,
+    yearly: PRICING.pro.prices.USD.yearly,
+    savingsPct: PRICING.pro.prices.USD.yearlySavingsPct
+  }
+};
+let proBillingTerm = 'monthly';
+let currentPlanIsPro = false;
+
+function detectDefaultProCurrency() {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    const lang = String(navigator.language || '') + ' ' + (navigator.languages || []).join(' ');
+    if (/Africa\/Lagos/i.test(tz) || /(^|[\s,-])NG([\s,-]|$)/i.test(lang)) return 'NGN';
+  } catch (e) { }
+  return 'USD';
 }
 
-// Shows the monthly price on the profile button; the paywall lists every plan.
-async function refreshProPriceLabels() {
-  const data = await fetchProPlans();
-  const monthly = planById(data, data && data.default_plan);
-  if (monthly && profileUpgradeBtn) {
-    // The default plan is the cheapest tier's monthly term, so this is the "from" price
-    profileUpgradeBtn.innerHTML = `<svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-star"/></svg> Upgrade — from ${monthly.amount_display}/mo`;
+function getProCurrency() {
+  try {
+    const saved = localStorage.getItem('marginalia_currency');
+    if (saved === 'NGN' || saved === 'USD') return saved;
+  } catch { }
+  return detectDefaultProCurrency();
+}
+
+function formatProMoney(code, amount) {
+  const digits = Number.isInteger(amount) ? 0 : 2;
+  const value = Number(amount).toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  return `${code === 'NGN' ? '₦' : '$'}${value}`;
+}
+
+function syncCurrencyToggleUI(code) {
+  document.querySelectorAll('.currency-toggle-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.currency === code);
+  });
+}
+
+function updateProfileUpgradeAnchor() {
+  const code = getProCurrency();
+  const price = PRO_PRICING[code];
+  syncCurrencyToggleUI(code);
+  if (profileUpgradeBtn) {
+    profileUpgradeBtn.innerHTML = `<svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-star"/></svg> Upgrade to ${PRICING.pro.name} — ${formatProMoney(code, price.monthly)}/mo`;
   }
 }
 
-// Renders the plan choices. Each option starts a checkout for that exact plan id.
-async function openPaywall() {
-  paywallModal.style.display = 'flex';
-  const list = document.getElementById('proPlanList');
-  const headline = document.getElementById('proPriceHeadline');
-  if (!list) return;
-  const data = await fetchProPlans();
+function setProCurrency(code) {
+  const next = code === 'USD' ? 'USD' : 'NGN';
+  try { localStorage.setItem('marginalia_currency', next); } catch { }
+  refreshProPriceLabels();
+}
 
-  list.innerHTML = '';
-  if (headline) headline.style.display = 'none';
-  if (!data) {
-    // Price list unavailable: keep one plain option so checkout still works
+function proCheckoutPlanId() {
+  const defaultId = proPlansCache && proPlansCache.default_plan;
+  const tier = String(defaultId || 'pro').split('_')[0] || 'pro';
+  return `${tier}_${proBillingTerm === 'yearly' ? 'yearly' : 'monthly'}`;
+}
+
+// Placeholder checkout links resolved on the server from PAYSTACK_MONTHLY_NGN_URL,
+// PAYSTACK_YEARLY_NGN_URL, GLOBAL_MONTHLY_USD_URL and GLOBAL_YEARLY_USD_URL.
+function getProCheckoutUrl(code, term) {
+  const urls = proPlansCache && proPlansCache.checkout_urls;
+  const url = urls && urls[code] && urls[code][term];
+  return typeof url === 'string' && url.trim() ? url.trim() : '';
+}
+
+function renderRefillPacks(list, data) {
+  const refillPacks = refillPacksForSelectedCurrency(data);
+  if (!refillPacks.length) return;
+  const section = document.createElement('div');
+  section.className = 'pro-refill-section';
+  const sectionTitle = document.createElement('div');
+  sectionTitle.className = 'pro-refill-title';
+  sectionTitle.innerHTML = '<svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-bolt"/></svg> Refill Credits <span style="font-weight:400; color:var(--text-muted);">one-time · non-expiring</span>';
+  section.appendChild(sectionTitle);
+
+  refillPacks.forEach((pack) => {
     const btn = document.createElement('button');
     btn.className = 'pro-plan-option';
-    btn.innerHTML = '<span class="pro-plan-label">Upgrade to Pro</span><span class="pro-plan-price">Continue →</span>';
-    btn.addEventListener('click', () => initiateProUpgrade(null));
-    list.appendChild(btn);
-    return;
-  }
-
-  // "Student Pass — ₦2,000 / month (Approx. ~$1.50 USD · Billed in NGN)" so global visitors
-  // aren't confused by the naira numbers. Every figure still comes from the server, and the
-  // headline names the cheapest tier because that is the entry price.
-  const monthly = planById(data, data.default_plan);
-  if (headline && monthly) {
-    const usd = monthly.amount_usd_display;
-    headline.innerHTML = `
-      <span class="pro-price-main">${escapeHtml(monthly.tier_label || 'Marginalia Pro')} — ${escapeHtml(monthly.amount_display)} / month</span>
-      <span class="pro-price-detail">${usd ? `Approx. ~${escapeHtml(usd)} USD · ` : ''}Billed in ${escapeHtml(String(data.currency || 'NGN'))}</span>
-    `;
-    headline.style.display = '';
-  }
-
-  data.plans.forEach((plan) => {
-    const btn = document.createElement('button');
-    btn.className = 'pro-plan-option' + (plan.id === data.default_plan ? ' featured' : '');
-    // Six rows share three duration labels, so each one has to name its tier
-    const planTitle = plan.tier_label ? `${plan.tier_label} · ${plan.label}` : plan.label;
+    btn.type = 'button';
     btn.innerHTML = `
       <span class="pro-plan-label">
-        ${escapeHtml(planTitle)}${plan.note ? ` <em>· ${escapeHtml(plan.note)}</em>` : ''}
+        Refill · +${pack.neural_chars.toLocaleString()} neural chars
+        ${pack.ai_ops ? ` +${pack.ai_ops} AI summaries` : ''}
       </span>
       <span class="pro-plan-price-col">
-        <span class="pro-plan-price">${escapeHtml(plan.amount_display)}</span>
-        ${plan.amount_usd_display ? `<span class="pro-plan-price-usd">~${escapeHtml(plan.amount_usd_display)} USD</span>` : ''}
+        <span class="pro-plan-price">${escapeHtml(pack.amount_display)}</span>
       </span>
     `;
-    btn.addEventListener('click', () => initiateProUpgrade(plan.id));
-    list.appendChild(btn);
+    btn.addEventListener('click', () => startRefillCheckout(pack.id));
+    section.appendChild(btn);
   });
+  list.appendChild(section);
+}
 
-  // --- REFILL PACKS (one-time credits, non-expiring) ---
-  const refillPacks = data?.refill_packs || [];
-  if (refillPacks.length) {
-    const section = document.createElement('div');
-    section.className = 'pro-refill-section';
-    const sectionTitle = document.createElement('div');
-    sectionTitle.className = 'pro-refill-title';
-    sectionTitle.innerHTML = '<svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-bolt"/></svg> Refill Credits <span style="font-weight:400; color:var(--text-muted);">one-time · non-expiring</span>';
-    section.appendChild(sectionTitle);
-
-    refillPacks.forEach((pack) => {
-      const btn = document.createElement('button');
-      btn.className = 'pro-plan-option';
-      btn.type = 'button';
-      btn.innerHTML = `
-        <span class="pro-plan-label">
-          Refill · +${pack.neural_chars.toLocaleString()} neural chars
-          ${pack.ai_ops ? ` +${pack.ai_ops} AI summaries` : ''}
-        </span>
-        <span class="pro-plan-price-col">
-          <span class="pro-plan-price">${escapeHtml(pack.amount_display)}</span>
-        </span>
-      `;
-      btn.addEventListener('click', () => startRefillCheckout(pack.id));
-      section.appendChild(btn);
-    });
-
-    list.appendChild(section);
+// Exact remaining quota for the current plan, using the shared limits.
+function proQuotaLines(isPro) {
+  if (isPro !== currentPlanIsPro) return [];
+  const aiLeft = readRememberedQuota('ai');
+  const charsLeft = readRememberedQuota('audio');
+  const lines = [];
+  if (Number.isFinite(aiLeft)) {
+    lines.push(isPro
+      ? `${Math.max(0, aiLeft).toLocaleString()} of ${PRO_SUMMARY_CREDITS} AI summaries left / mo`
+      : `${Math.max(0, aiLeft).toLocaleString()} of ${FREE_SUMMARY_CREDITS} free summaries left`);
   }
+  if (Number.isFinite(charsLeft)) {
+    lines.push(isPro
+      ? `${Math.max(0, charsLeft).toLocaleString()} / ${PRO_NEURAL_CHARS.toLocaleString()} cloud TTS chars left / mo`
+      : `${Math.max(0, charsLeft).toLocaleString()} / ${FREE_NEURAL_CHARS.toLocaleString()} trial chars left`);
+  }
+  return lines;
+}
+
+function pricingFeaturesHTML(isPro) {
+  const rows = [
+    ['EPUB, PDF, DOCX & TXT Parsing', PRICING.free.features?.parsing || 'Unlimited (offline IndexedDB)'],
+    ['Synchronized Word Karaoke & Themes', 'Unlimited'],
+    ['Standard / On-Device Voices', 'Unlimited'],
+    ['Studio Cloud Voices (OpenAI / ElevenLabs)', isPro
+      ? `${PRO_NEURAL_CHARS.toLocaleString()} chars/month (~5 hours audio)`
+      : `${FREE_NEURAL_CHARS.toLocaleString()} chars trial (~15 mins)`],
+    ['AI Chapter & Document Summaries', isPro
+      ? `Unlimited (fair-use cap: ${PRO_SUMMARY_CREDITS}/mo)`
+      : `${FREE_SUMMARY_CREDITS} free summaries total`],
+    ['Custom API Keys (BYOK)', 'Supported (free)']
+  ];
+  return rows.map(([name, value]) =>
+    `<li><span class="pricing-feature-name">${escapeHtml(name)}</span><span class="pricing-feature-value">${escapeHtml(value)}</span></li>`
+  ).join('');
+}
+
+// Clean Free vs Pro comparison with NGN/USD and Monthly/Yearly toggles and exact quota numbers.
+function renderPaywallPricing() {
+  const list = document.getElementById('proPlanList');
+  const headline = document.getElementById('proPriceHeadline');
+  const quota = document.getElementById('paywallQuotaSummary');
+  const billingToggle = document.getElementById('paywallBillingToggle');
+  if (!list) return;
+  const code = getProCurrency();
+  const price = PRO_PRICING[code];
+  const freeLabel = formatProMoney(code, 0);
+  const monthlyLabel = formatProMoney(code, price.monthly);
+  const yearlyLabel = formatProMoney(code, price.yearly);
+  const selectedPrice = proBillingTerm === 'yearly' ? yearlyLabel : monthlyLabel;
+  const termUnit = proBillingTerm === 'yearly' ? 'year' : 'month';
+  syncCurrencyToggleUI(code);
+
+  if (quota) {
+    const parts = proQuotaLines(currentPlanIsPro);
+    quota.textContent = `${parts.length ? `${parts.join(' · ')}. ` : ''}${PRICING.free.name}: ${FREE_SUMMARY_CREDITS} free summaries total, ${FREE_NEURAL_CHARS.toLocaleString()} Studio Cloud Voice trial chars. ${PRICING.pro.name}: ${PRO_NEURAL_CHARS.toLocaleString()} Studio Cloud Voice chars/month and ${PRO_SUMMARY_CREDITS} AI summaries/month (fair use).`;
+  }
+  if (headline) {
+    headline.innerHTML = `
+      <span class="pro-price-main">Free ${freeLabel} vs ${escapeHtml(PRICING.pro.name)} ${selectedPrice}/${termUnit}</span>
+      <span class="pro-price-detail">${PRICING.pro.foundingRate ? 'Founding Rate · ' : ''}${PRO_NEURAL_CHARS.toLocaleString()} Studio Cloud Voice chars/mo · ${PRO_SUMMARY_CREDITS} AI summaries/mo fair use</span>
+    `;
+  }
+
+  if (billingToggle) {
+    billingToggle.innerHTML = `
+      <button type="button" class="pro-term-btn${proBillingTerm === 'monthly' ? ' active' : ''}" data-term="monthly">Monthly · ${monthlyLabel}/month</button>
+      <button type="button" class="pro-term-btn${proBillingTerm === 'yearly' ? ' active' : ''}" data-term="yearly">Yearly · ${yearlyLabel}/year <span class="save-badge">Save ${price.savingsPct}%</span></button>
+    `;
+    billingToggle.querySelectorAll('.pro-term-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        proBillingTerm = btn.dataset.term === 'yearly' ? 'yearly' : 'monthly';
+        renderPaywallPricing();
+      });
+    });
+  }
+
+  list.innerHTML = '';
+  const cards = document.createElement('div');
+  cards.className = 'pricing-cards';
+
+  const freeQuota = proQuotaLines(false);
+  const freeCard = document.createElement('div');
+  freeCard.className = 'pricing-card';
+  freeCard.innerHTML = `
+    <div class="pricing-card-head"><span>${escapeHtml(PRICING.free.name)}</span></div>
+    <div class="pricing-card-price">${freeLabel}</div>
+    <div class="pricing-card-sub">Forever Free</div>
+    <ul class="pricing-features">${pricingFeaturesHTML(false)}</ul>
+    <div class="pricing-current-quota">${freeQuota.length ? freeQuota.map(escapeHtml).join('<br>') : `${FREE_SUMMARY_CREDITS} free summaries total`}</div>
+  `;
+  cards.appendChild(freeCard);
+
+  const proQuota = proQuotaLines(true);
+  const proCard = document.createElement('div');
+  proCard.className = 'pricing-card pro-card';
+  proCard.innerHTML = `
+    <div class="pricing-card-head"><span>${escapeHtml(PRICING.pro.name)}</span>${PRICING.pro.foundingRate ? '<span class="save-badge">Founding Rate</span>' : ''}</div>
+    <div class="pricing-card-price">${selectedPrice}<span class="pricing-card-sub">/${termUnit}</span></div>
+    <div class="pricing-card-sub">${proBillingTerm === 'yearly'
+      ? `Billed yearly · Save ${price.savingsPct}%`
+      : `Or ${yearlyLabel}/year <span class="save-badge">Save ${price.savingsPct}%</span>`}</div>
+    <ul class="pricing-features">${pricingFeaturesHTML(true)}</ul>
+    <div class="pricing-current-quota">${proQuota.length ? proQuota.map(escapeHtml).join('<br>') : `${PRO_NEURAL_CHARS.toLocaleString()} Studio Cloud Voice chars/month · ${PRO_SUMMARY_CREDITS} AI summaries/month fair use`}</div>
+    <button type="button" class="pricing-cta" id="paywallUpgradeBtn">Upgrade to ${escapeHtml(PRICING.pro.name)}</button>
+  `;
+  proCard.querySelector('#paywallUpgradeBtn').addEventListener('click', () => initiateProUpgrade(proCheckoutPlanId()));
+  cards.appendChild(proCard);
+  list.appendChild(cards);
+
+  renderRefillPacks(list, proPlansCache);
+}
+
+// Updates the profile button anchor and re-renders the paywall when it is open.
+async function refreshProPriceLabels() {
+  await fetchProPlans();
+  updateProfileUpgradeAnchor();
+  if (paywallModal && paywallModal.style.display === 'flex') renderPaywallPricing();
+}
+
+async function openPaywall() {
+  paywallModal.style.display = 'flex';
+  renderPaywallPricing(); // immediate and offline-safe, with exact Free vs Pro quotas
+  fetchProPlans().then(() => {
+    if (paywallModal && paywallModal.style.display === 'flex') renderPaywallPricing();
+  }).catch(() => { });
 }
 
 async function updateBookProgressInDB(title, page, sentenceIdx) {
@@ -1797,7 +2338,7 @@ async function saveBookmarkToDB(title, page, sentenceIdx, snippet) {
       createdAt: now,
       updatedAt: now
     });
-    tx.oncomplete = () => resolve(true);
+    tx.oncomplete = () => { invalidateLibrarySearchIndex().catch(() => { }); resolve(true); };
     tx.onerror = () => resolve(false);
   }, false);
 }
@@ -1814,7 +2355,7 @@ async function getBookmarksFromDB(options = {}) {
 async function deleteBookmarkFromDB(id) {
   return withIdbStore('bookmarks', 'readwrite', (store, tx, resolve) => {
     store.delete(id);
-    tx.oncomplete = () => resolve(true);
+    tx.oncomplete = () => { invalidateLibrarySearchIndex().catch(() => { }); resolve(true); };
     tx.onerror = () => resolve(false);
     tx.onabort = () => resolve(false);
   }, false);
@@ -1854,6 +2395,7 @@ async function saveAnnotationToDB({
         const req = store.put(item);
         req.onsuccess = () => {
           if (!fromCloud) syncAnnotationToCloud(item).catch(() => {});
+          invalidateLibrarySearchIndex().catch(() => { });
           resolve(item);
         };
         req.onerror = () => resolve(null);
@@ -1865,6 +2407,7 @@ async function saveAnnotationToDB({
       req.onsuccess = (e) => {
         const res = { id: e.target.result, ...item };
         if (!fromCloud) syncAnnotationToCloud(res).catch(() => {});
+        invalidateLibrarySearchIndex().catch(() => { });
         resolve(res);
       };
       req.onerror = () => resolve(null);
@@ -1902,7 +2445,7 @@ async function deleteAnnotationFromDB(id) {
       item.updatedAt = now;
       item.lastSyncedAt = 0;
       const req = store.put(item);
-      req.onsuccess = () => resolve(true);
+      req.onsuccess = () => { invalidateLibrarySearchIndex().catch(() => { }); resolve(true); };
       req.onerror = () => resolve(false);
     };
     get.onerror = () => resolve(false);
@@ -1914,7 +2457,7 @@ async function deleteAnnotationFromDB(id) {
 async function purgeAnnotationFromDB(id) {
   return withIdbStore('annotations', 'readwrite', (store, _tx, resolve) => {
     const req = store.delete(id);
-    req.onsuccess = () => resolve(true);
+    req.onsuccess = () => { invalidateLibrarySearchIndex().catch(() => { }); resolve(true); };
     req.onerror = () => resolve(false);
   }, false);
 }
@@ -2530,7 +3073,7 @@ let bookPages = [
   ],
   [
     "Tap Play in the bottom dock to listen with synchronized word-by-word karaoke highlighting.",
-    "Tap the floating Voice Pill above the page (or open Options) to switch between Browser Native voices, Studio (On-Device) Kokoro neural voices running in the background, or cloud ElevenLabs and OpenAI Audio with your quota or personal API keys.",
+    "Tap the floating Voice Pill above the page (or open Options) to switch between Basic Offline voices, Studio (On-Device) Kokoro neural voices running in the background, or cloud ElevenLabs and OpenAI Audio with your quota or personal API keys.",
     "Cached neural audio replays with zero extra credits, and the player dock lets you adjust speed (0.8x to 1.6x), jump 15 seconds forward or back, control volume, or set a Sleep Timer by minutes or end of chapter.",
     "Lock your screen or use Bluetooth headphones: single-tap Next or Previous skips sentences, and double-tap Next to drop a bookmark at your exact sentence."
   ],
@@ -2568,6 +3111,49 @@ let bookChapters = [
   { title: "6. STEM Rules & Display Options", pageIndex: 5 }
 ];
 
+// --- FIRST-RUN SAMPLE DOCUMENT ---
+// Shown when the shelf is empty so a new reader can hear word-level karaoke in one tap without
+// uploading a file. Deleting it sets SAMPLE_REMOVED_KEY in IndexedDB so it never comes back on its own.
+const SAMPLE_DOC_TITLE = 'The Lantern on the Night Train';
+const SAMPLE_DOC_PAGES = [
+  [
+    'Rain tapped against the windows of the last train north, and Mira had a whole carriage to herself.',
+    'She had boarded with a heavy suitcase, a cold cup of tea, and a question she had been carrying for years.',
+    'On the seat across from her lay a small brass lantern, its glass dark and its handle worn smooth.',
+    'A folded card beneath it read: "For the traveler who still believes the path will show itself."',
+    'The train lurched, the lantern rolled, and Mira caught it before it hit the floor.',
+    'As her fingers closed around the handle, a thin line of warm light flickered inside the glass.'
+  ],
+  [
+    'An old conductor paused in the doorway, his cap dripping rain onto the carpet.',
+    '"That lantern belonged to my grandfather," he said quietly. "He carried it through every station he ever served."',
+    '"He used to say a lantern never argues with the dark, and it never asks the road to be shorter."',
+    'Mira looked at the glow. It was not bright, but it was steady, and somehow it made the empty carriage feel less lonely.',
+    '"I am trying to decide whether to go back home," she told him.',
+    'The conductor nodded as if he had heard the question before.'
+  ],
+  [
+    '"My grandfather left home at seventeen with that lantern and three coins," the conductor said.',
+    '"The first winter was hard. He slept in stations, learned to fix clocks, and wrote letters home he never sent."',
+    '"When people asked if he regretted leaving, he told them the light was enough for the next step, and the next step was enough for the night."',
+    'Mira smiled. She had spent so long searching for a map that she had forgotten how to take one honest step.',
+    'The train slowed as the rain eased, and the station lights appeared one by one beyond the glass.'
+  ],
+  [
+    'The conductor opened the door and stepped down into the mist.',
+    '"Keep it until you reach the place where you can pass it on," he said. "Then you will know the road was yours."',
+    'Mira watched the train pull away and felt the lantern warm against her palm.',
+    'She took out her phone, opened the message she had been avoiding, and typed five simple words: "I am coming home tomorrow."',
+    'The reply arrived before the train reached the city: "We will leave the light on."',
+    'Mira laughed, wiped the rain from the window, and let the steady glow guide her forward.'
+  ]
+];
+const SAMPLE_DOC_CHAPTERS = [
+  { title: '1. The Empty Carriage', pageIndex: 0 },
+  { title: '2. The Conductor\'s Story', pageIndex: 2 },
+  { title: '3. The Next Step', pageIndex: 3 }
+];
+
 let originalBookPages = null;
 let originalDocName = null;
 let originalPage = 0;
@@ -2575,7 +3161,7 @@ let originalPage = 0;
 let currentPage = 0;
 let currentSentenceIdx = 0;
 let isPlaying = false;
-let activeEngine = 'browser';
+let activeEngine = 'wasm';
 let playbackSpeed = 1.0;
 // The top of the ramp stays gentle on purpose. The old 1.5 -> 1.8 -> 2.0 tail made both browser
 // voices and the neural ones run together and become hard to follow, so the top preset is 1.6x.
@@ -2760,6 +3346,9 @@ const aboutModal = document.getElementById('aboutModal');
 const summaryModal = document.getElementById('summaryModal');
 const paywallModal = document.getElementById('paywallModal');
 const summaryTrialNotice = document.getElementById('summaryTrialNotice');
+const summaryPreflight = document.getElementById('summaryPreflight');
+const summaryPreflightEstimate = document.getElementById('summaryPreflightEstimate');
+const summaryPreflightCap = document.getElementById('summaryPreflightCap');
 const sumChapterBtn = document.getElementById('sumChapterBtn');
 const sumKeyTakeawaysBtn = document.getElementById('sumKeyTakeawaysBtn');
 
@@ -2788,6 +3377,7 @@ const authSignUpBtn = document.getElementById('authSignUpBtn');
 const authStatusAlert = document.getElementById('authStatusAlert');
 const turnstileWrap = document.getElementById('turnstileWrap');
 const turnstileWidgetEl = document.getElementById('turnstileWidget');
+const turnstileFallback = document.getElementById('turnstileFallback');
 const authLockoutNote = document.getElementById('authLockoutNote');
 const authResetBtn = document.getElementById('authResetBtn');
 
@@ -2801,6 +3391,8 @@ const karaokeCalibrationSlider = document.getElementById('karaokeCalibrationSlid
 const syncCalibrationDisplay = document.getElementById('syncCalibrationDisplay');
 const karaokeCalibrationContainer = document.getElementById('karaokeCalibrationContainer');
 const saveOptionsBtn = document.getElementById('saveOptionsBtn');
+const aiActionCapInput = document.getElementById('aiActionCapInput');
+const audioCharCapInput = document.getElementById('audioCharCapInput');
 
 // --- iOS AUDIO UNLOCK ---
 // iOS only allows <audio>.play() from inside a tap. The neural engines fetch audio over the
@@ -2830,6 +3422,8 @@ let speakToken = 0;
 function cancelAllSpeech() {
   stopBrowserSpeechKeepAlive();
   speakToken++;
+  browserSpeechToken++; // late browser-speech callbacks from the cancelled chunk are now stale
+  stopBrowserSpeechWatchdog();
   if (typeof wasmSessionId !== 'undefined') wasmSessionId++;
   currentUtterance = null;
   audioElement.onended = null;
@@ -2860,10 +3454,24 @@ function cancelAllSpeech() {
 }
 
 function applyChosenVoice(utter) {
-  const voices = browserSpeech.getVoices();
-  if (voices.length > 0 && voicePicker.value && voicePicker.value !== "default") {
-    const v = voices.find(vx => (vx.voiceURI === voicePicker.value) || (`${vx.name}:::${vx.lang}` === voicePicker.value));
+  if (!utter) return;
+  let voices = [];
+  try {
+    voices = (browserSpeech && typeof browserSpeech.getVoices === 'function') ? browserSpeech.getVoices() : [];
+  } catch (e) { voices = []; }
+  if (!voices || voices.length === 0) return; // keep the engine default
+  try {
+    const vp = (typeof voicePicker !== 'undefined') ? voicePicker : null;
+    const val = vp ? vp.value : '';
+    let v = null;
+    if (val && val !== 'default') {
+      v = voices.find(vx => (vx.voiceURI === val) || (`${vx.name}:::${vx.lang}` === val));
+      // Graceful fallback when the saved voiceURI is missing on this device/browser.
+      if (!v) v = voices[0];
+    }
     if (v) { utter.voice = v; utter.lang = v.lang; }
+  } catch (e) {
+    // Never throw from voice application; fall back to the engine default.
   }
 }
 
@@ -2935,19 +3543,29 @@ function syncMediaSessionState(playing) {
 }
 
 function skipSentence(delta) {
+  if (!bookPages || bookPages.length === 0) return;
+  if (currentPage < 0) currentPage = 0;
+  if (currentPage >= bookPages.length) currentPage = bookPages.length - 1;
   const wasPlaying = isPlaying;
   isPlaying = false;
-  cancelAllSpeech();
+  try { cancelAllSpeech(); } catch (e) {}
+  document.querySelectorAll('.word.active-word').forEach(el => el.classList.remove('active-word'));
+  if (typeof lastHighlightedWord !== 'undefined') lastHighlightedWord = -1;
+  try { cancelWordAnimation(); } catch (e) {}
 
-  let idx = currentSentenceIdx + delta;
+  const d = Number.isFinite(delta) ? delta : 0;
+  let idx = currentSentenceIdx + d;
   const len = () => (bookPages[currentPage] || []).length;
   if (idx < 0) {
     if (currentPage > 0) { currentPage--; renderPage(currentPage); idx = Math.max(0, len() - 1); }
     else idx = 0;
-  } else if (idx >= len()) {
+  } else if (len() > 0 && idx >= len()) {
     if (currentPage < bookPages.length - 1) { currentPage++; renderPage(currentPage); idx = 0; }
     else idx = Math.max(0, len() - 1);
   }
+  if (len() === 0) idx = 0;
+  if (idx < 0) idx = 0;
+  if (len() > 0 && idx >= len()) idx = len() - 1;
   currentSentenceIdx = idx;
   highlightActiveSentence();
   if (wasPlaying) { isPlaying = true; playCurrentSentence(); }
@@ -3099,8 +3717,14 @@ function handleTextSelection() {
   const rect = range.getBoundingClientRect();
   const cardRect = contentPane.getBoundingClientRect();
 
-  selectionPopover.style.left = `${rect.left + rect.width / 2 - cardRect.left}px`;
-  selectionPopover.style.top = `${rect.top - cardRect.top - 8}px`;
+  const popWidth = selectionPopover.offsetWidth || 220;
+  const popHeight = selectionPopover.offsetHeight || 44;
+  let left = rect.left + rect.width / 2 - cardRect.left - popWidth / 2;
+  let top = rect.top - cardRect.top - popHeight - 8;
+  left = Math.max(8, Math.min(left, cardRect.width - popWidth - 8));
+  if (top < 8) top = rect.bottom - cardRect.top + 8;
+  selectionPopover.style.left = `${left}px`;
+  selectionPopover.style.top = `${top}px`;
   selectionPopover.style.display = 'flex';
 }
 
@@ -3123,6 +3747,12 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     hiddenAt = (isPlaying && activeEngine === 'browser') ? Date.now() : 0;
     return;
+  }
+  // Mobile browsers throttle or suspend timers while backgrounded, so a minute sleep timer
+  // may have elapsed without its interval firing. Re-check against the real wall clock now.
+  if (sleepTimerMode !== 'off') {
+    if (sleepTimerExpired()) fireSleepTimerEnd();
+    else updateSleepTimerUI();
   }
   if (isPlaying && activeEngine === 'browser') {
     syncMediaSessionState(true);
@@ -3519,6 +4149,14 @@ async function askCompanion(mode = 'simplify', customQuestion = '') {
     companionResponses.appendChild(aiBubble);
     companionResponses.scrollTop = companionResponses.scrollHeight;
 
+    const customOpenAi = localStorage.getItem('marginalia_byok_openai') || '';
+    const companionBudget = actionBudgetGate('ai', estimateAiAction(passage.length), { funded: !customOpenAi });
+    if (!companionBudget.ok) {
+      aiBubble.innerHTML = `<span style="color:#ef4444;">⚠️ ${escapeHtml(companionBudget.message)}</span>`;
+      if (companionBudget.reason === 'low-balance') openPaywall();
+      return;
+    }
+
     try {
       const customOpenAi = getByokKey('openai');
       const token = await getFreshAuthToken();
@@ -3550,8 +4188,10 @@ async function askCompanion(mode = 'simplify', customQuestion = '') {
       const reply = data.summary || 'No response generated.';
       const paragraphs = reply.split('\n\n').filter(Boolean);
       aiBubble.innerHTML = paragraphs.map(p => `<p style="margin:0 0 0.5rem 0;">${escapeHtml(p)}</p>`).join('');
+      recordActionUsage('ai', 1);
 
       if (data.summaries_remaining !== null && data.summaries_remaining !== undefined) {
+        rememberQuota('ai', data.summaries_remaining);
         if (creditDisplay) creditDisplay.textContent = `${data.summaries_remaining} AI credits`;
       }
     } catch (err) {
@@ -3661,12 +4301,34 @@ if (typeof screen !== 'undefined' && screen.orientation && typeof screen.orienta
   screen.orientation.addEventListener('change', handleViewportOrientationChange);
 }
 
-// --- INSTALL AS APP (drawer item) ---
+// --- INSTALL AS APP ---
+//
+// Installing is offered only after a reader has opened a document. Earlier than that it asks them to
+// put an app they have never used on their home screen, and it competes with the one thing the page
+// is for. Afterwards it is the natural next step: offline reading, audio that keeps playing, and the
+// Android share sheet.
 let deferredInstallPrompt = null;
 const isStandaloneApp = () =>
   window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
 const isIOSDevice = () =>
   /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isAndroidDevice = () => /android/i.test(navigator.userAgent || '');
+
+const READ_A_DOC_KEY = 'marginalia_read_a_document';
+const INSTALL_INVITED_KEY = 'marginalia_install_invited';
+
+function hasReadADocument() {
+  try { return localStorage.getItem(READ_A_DOC_KEY) === '1'; } catch { return false; }
+}
+
+/** True the first time it is called for a key; the one-shot marker for "we already offered this". */
+function takeOnce(key) {
+  try {
+    if (localStorage.getItem(key) === '1') return false;
+    localStorage.setItem(key, '1');
+    return true;
+  } catch { return false; }
+}
 
 // Android / desktop Chrome hand us a prompt we can trigger from our own button
 window.addEventListener('beforeinstallprompt', (e) => {
@@ -3674,7 +4336,7 @@ window.addEventListener('beforeinstallprompt', (e) => {
   deferredInstallPrompt = e;
 });
 
-function showInstallHelp(title, steps) {
+function showStepsModal(title, steps) {
   const overlay = document.createElement('div');
   overlay.style.cssText = 'position:fixed; inset:0; z-index:10000; background:rgba(0,0,0,0.6); display:flex; align-items:center; justify-content:center; padding:calc(1rem + var(--safe-top)) 1rem calc(1rem + var(--safe-bottom));';
   const card = document.createElement('div');
@@ -3696,10 +4358,79 @@ function showInstallHelp(title, steps) {
   document.body.appendChild(overlay);
 }
 
+let installDrawerItem = null;
+
+function revealInstallEntry() {
+  if (installDrawerItem && !isStandaloneApp()) installDrawerItem.style.display = 'flex';
+}
+
+/**
+ * Called from every path that loads a document into the reader: a file, an article URL, a shared
+ * pack. That first document is the moment installing can mean something, so it is also the moment
+ * the offer appears — once, and never again on this device.
+ */
+function markDocumentRead() {
+  if (isStandaloneApp()) return;
+  try { localStorage.setItem(READ_A_DOC_KEY, '1'); } catch { }
+  revealInstallEntry();
+  if (takeOnce(INSTALL_INVITED_KEY)) showInstallInvite();
+}
+
+/** A single, dismissible offer that sits above the reader dock rather than over the page. */
+function showInstallInvite() {
+  if (document.getElementById('installInvite')) return;
+
+  const card = document.createElement('div');
+  card.id = 'installInvite';
+  card.setAttribute('role', 'dialog');
+  card.setAttribute('aria-label', 'Install Marginalia');
+  card.style.cssText = [
+    'position:fixed', 'left:50%', 'transform:translateX(-50%)',
+    // 124px clears the floating player dock (the reader reserves 120px + the safe area for it), so
+    // the offer never covers the play button.
+    'bottom:calc(124px + var(--safe-bottom))', 'z-index:9999',
+    'width:min(430px, calc(100vw - 1.6rem))',
+    'display:flex', 'align-items:center', 'gap:0.7rem',
+    'padding:0.8rem 0.85rem',
+    'background:var(--panel-bg)', 'color:var(--text-main)',
+    'border:1px solid var(--border)', 'border-radius:14px',
+    'box-shadow:0 12px 30px rgba(0,0,0,0.35)'
+  ].join(';');
+
+  const copy = document.createElement('div');
+  copy.style.cssText = 'flex:1; min-width:0;';
+  const heading = document.createElement('div');
+  heading.textContent = 'Keep Marginalia on your phone';
+  heading.style.cssText = 'font-weight:700; font-size:0.92rem; margin-bottom:0.15rem;';
+  const sub = document.createElement('div');
+  sub.textContent = 'Read offline, keep audio playing, and share PDFs straight into the app.';
+  sub.style.cssText = 'font-size:0.8rem; line-height:1.45; color:var(--text-muted);';
+  copy.append(heading, sub);
+
+  const install = document.createElement('button');
+  install.type = 'button';
+  install.textContent = 'Install';
+  install.style.cssText = 'flex-shrink:0; padding:0.55rem 0.85rem; border:none; border-radius:10px; background:var(--accent-fill); color:#fff; font-weight:600; font-size:0.85rem; cursor:pointer;';
+
+  const dismiss = document.createElement('button');
+  dismiss.type = 'button';
+  dismiss.setAttribute('aria-label', 'Dismiss');
+  dismiss.textContent = '×';
+  dismiss.style.cssText = 'flex-shrink:0; width:1.9rem; height:1.9rem; border:none; background:transparent; color:var(--text-muted); font-size:1.2rem; line-height:1; cursor:pointer;';
+
+  const close = () => card.remove();
+  dismiss.addEventListener('click', close);
+  // One implementation of "offer the prompt, or explain the browser's route": the drawer entry.
+  install.addEventListener('click', () => { close(); installDrawerItem?.click(); });
+
+  card.append(copy, install, dismiss);
+  document.body.appendChild(card);
+}
+
 (function setupInstallDrawerItem() {
   // The page already has an (initially hidden) #navInstallPwa drawer item: use it, don't add a second one
   const existing = document.getElementById('navInstallPwa');
-  if (isStandaloneApp()) { if (existing) existing.style.display = 'none'; return; } // already installed
+  if (isStandaloneApp()) { if (existing) existing.remove(); return; } // already installed
 
   let item = existing;
   if (!item) {
@@ -3711,7 +4442,10 @@ function showInstallHelp(title, steps) {
     item.innerHTML = '<span aria-hidden="true"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-install"/></svg></span><span>Install App</span>';
     body.appendChild(item);
   }
-  item.style.display = 'flex'; // always visible (iPhone never fires the install event)
+  installDrawerItem = item;
+  // Hidden until a document has been opened; iPhone never fires the install event, so the entry (and
+  // its instructions) is the only route there.
+  item.style.display = hasReadADocument() ? 'flex' : 'none';
 
   item.addEventListener('click', async () => {
     closeDrawer();
@@ -3725,13 +4459,13 @@ function showInstallHelp(title, steps) {
       return;
     }
     if (isIOSDevice()) {
-      showInstallHelp('Install Marginalia', [
+      showStepsModal('Install Marginalia', [
         'Tap the Share button (the square with an arrow) in your browser.',
         'Scroll down and tap "Add to Home Screen".',
         'Tap "Add". Marginalia will open like a normal app.'
       ]);
     } else {
-      showInstallHelp('Install Marginalia', [
+      showStepsModal('Install Marginalia', [
         'Open your browser menu (the ⋮ or ⋯ button).',
         'Tap "Install app" or "Add to Home screen".',
         'Confirm. Marginalia will open like a normal app.'
@@ -3741,8 +4475,165 @@ function showInstallHelp(title, steps) {
 
   window.addEventListener('appinstalled', () => {
     deferredInstallPrompt = null;
+    installDrawerItem = null;
     item.remove();
-    showToast('Marginalia installed 🎉');
+    showToast('Marginalia installed 🎉 — share any PDF from WhatsApp straight into it.');
+  });
+})();
+
+// --- REFERRALS ---
+//
+// A share link carries ?ref=CODE. The code is parked until the reader is signed in, because credit
+// can only be granted to an account, and it is stripped from the address bar straight away so it is
+// not passed on to whoever they later share the page with.
+const REFERRAL_PENDING_KEY = 'marginalia_pending_referral';
+const referralModal = document.getElementById('referralModal');
+const referralLinkInput = document.getElementById('referralLinkInput');
+const referralStatus = document.getElementById('referralStatus');
+const referralCodeInput = document.getElementById('referralCodeInput');
+const referralRedeemStatus = document.getElementById('referralRedeemStatus');
+const btnCopyReferralLink = document.getElementById('btnCopyReferralLink');
+const btnRedeemReferral = document.getElementById('btnRedeemReferral');
+
+function captureReferralCode() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const code = (params.get('ref') || '').trim();
+    if (!code) return;
+    localStorage.setItem(REFERRAL_PENDING_KEY, code.toUpperCase());
+    params.delete('ref');
+    const rest = params.toString();
+    window.history.replaceState({}, '', window.location.pathname + (rest ? `?${rest}` : '') + window.location.hash);
+  } catch (e) { /* private mode: the code is simply not remembered */ }
+}
+
+function forgetPendingReferral() {
+  try { localStorage.removeItem(REFERRAL_PENDING_KEY); } catch (e) { }
+}
+
+/** Redeem one code for the signed-in account. The server owns every rule; this only reports. */
+async function redeemReferralCode(code) {
+  const token = await getFreshAuthToken();
+  if (!token) return { ok: false, error: 'Sign in to use an invite code.' };
+
+  let data = {};
+  try {
+    const res = await fetch('/api/referral', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ code })
+    });
+    data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      // A code that will never work for this account (already used one, bad code, cap reached) is
+      // forgotten rather than retried on every launch.
+      if (res.status === 400 || res.status === 404 || res.status === 409) forgetPendingReferral();
+      return { ok: false, error: data.error || 'Could not redeem that code.' };
+    }
+  } catch (err) {
+    return { ok: false, error: 'Could not reach the server. Please try again.' };
+  }
+
+  forgetPendingReferral();
+  return { ok: true, chars: Number(data.chars) || 5000 };
+}
+
+/** Apply a parked invite once the reader is signed in (after a sign-up, or on a later visit). */
+async function redeemPendingReferral() {
+  let code = '';
+  try { code = localStorage.getItem(REFERRAL_PENDING_KEY) || ''; } catch (e) { }
+  if (!code) return;
+  if (!(await isUserSignedIn())) return; // stays parked until there is an account to credit
+  const result = await redeemReferralCode(code).catch(() => ({ ok: false }));
+  if (result.ok) showToast(`✓ Invite applied — +${result.chars.toLocaleString()} characters added.`);
+}
+
+async function loadReferralPanel() {
+  referralStatus.textContent = 'Loading your invite link…';
+  try {
+    const token = await getFreshAuthToken();
+    const res = await fetch('/api/referral', { headers: { Authorization: `Bearer ${token}` } });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not load your invite link.');
+    referralLinkInput.value = data.link || '';
+    const earned = (Number(data.credited) || 0) * (Number(data.chars) || 0);
+    referralStatus.textContent = data.credited
+      ? `${data.credited} of ${data.cap} friends joined · ${earned.toLocaleString()} characters earned`
+      : `No friends yet — up to ${data.cap} can credit you ${Number(data.chars).toLocaleString()} each`;
+  } catch (err) {
+    referralLinkInput.value = '';
+    referralStatus.textContent = err.message;
+  }
+}
+
+async function openReferralModal() {
+  closeDrawer();
+  if (!(await isUserSignedIn())) { openSignInDialog(); return; }
+  if (!referralModal) return;
+  referralModal.style.display = 'flex';
+  if (referralRedeemStatus) referralRedeemStatus.style.display = 'none';
+  loadReferralPanel();
+}
+
+if (document.getElementById('navReferral')) {
+  document.getElementById('navReferral').addEventListener('click', openReferralModal);
+}
+
+if (btnCopyReferralLink) {
+  btnCopyReferralLink.addEventListener('click', async () => {
+    const link = referralLinkInput.value;
+    if (!link) return;
+    try {
+      await navigator.clipboard.writeText(link);
+      showToast('✓ Invite link copied.');
+    } catch (e) {
+      // Clipboard access needs a secure context; the input is already selected for a manual copy.
+      referralLinkInput.select();
+      showToast('Press Ctrl/Cmd + C to copy your link.');
+    }
+  });
+}
+
+if (btnRedeemReferral) {
+  btnRedeemReferral.addEventListener('click', async () => {
+    const code = (referralCodeInput.value || '').trim().toUpperCase();
+    if (!code) return;
+    btnRedeemReferral.disabled = true;
+    referralRedeemStatus.style.display = '';
+    referralRedeemStatus.textContent = 'Checking…';
+    try {
+      const result = await redeemReferralCode(code);
+      referralRedeemStatus.textContent = result.ok
+        ? `✓ Added ${result.chars.toLocaleString()} characters to your account.`
+        : result.error;
+      if (result.ok) {
+        referralCodeInput.value = '';
+        showToast(`✓ Invite applied — +${result.chars.toLocaleString()} characters added.`);
+        loadReferralPanel();
+      }
+    } finally {
+      btnRedeemReferral.disabled = false;
+    }
+  });
+}
+
+// The Android share sheet is invisible until someone uses it, so the drawer names it and the import
+// modal says it where files are chosen — but only where it can work: a share target needs the
+// installed app, and only Android lists it.
+(function setupShareIntoDrawerItem() {
+  const item = document.getElementById('navShareInto');
+  const hint = document.getElementById('shareIntoHint');
+  if (!item) return;
+  if (!isStandaloneApp() || !isAndroidDevice()) { item.remove(); hint?.remove(); return; }
+  item.style.display = 'flex';
+  if (hint) hint.style.display = 'block';
+  item.addEventListener('click', () => {
+    closeDrawer();
+    showStepsModal('Share a file into Marginalia', [
+      'In WhatsApp, Files or Gmail, long-press the PDF (or any document).',
+      'Tap Share, then choose Marginalia.',
+      'The document opens straight in the reader — no download, no upload.'
+    ]);
   });
 })();
 
@@ -3812,7 +4703,7 @@ function lastReadBook(books) {
     .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0))[0] || null;
 }
 
-function buildContinueCard(book, kicker = 'Continue reading', options = {}) {
+function buildContinueCard(book, options = {}) {
   const momentum = shelfReadingMomentum(book);
   const page = (Number(book.currentPage) || 0) + 1;
   // The drawer is 290px wide: keep its line to what fits instead of wrapping under the progress bar.
@@ -3825,7 +4716,7 @@ function buildContinueCard(book, kicker = 'Continue reading', options = {}) {
   card.innerHTML = `
     <span class="continue-card-icon" aria-hidden="true"><svg class="ui-icon"><use href="icons/ui-sprite.svg#i-book-open"/></svg></span>
     <span class="continue-card-body">
-      <span class="continue-card-kicker">${escapeHtml(kicker)}</span>
+      <span class="continue-card-kicker">Continue reading</span>
       <span class="continue-card-title">${escapeHtml(book.title)}</span>
       <span class="continue-card-sub">Page ${page} of ${book.pages.length} · ${escapeHtml(progress)}</span>
       <span class="shelf-progress-track" role="img" aria-label="${momentum.percent}% read"><span class="shelf-progress-fill" style="width:${momentum.percent}%"></span></span>
@@ -3842,6 +4733,7 @@ function buildContinueCard(book, kicker = 'Continue reading', options = {}) {
 // Deleting a saved book is offered from both the resume row and the list row.
 async function removeShelfBook(book, mode) {
   if (!confirm(`Remove "${book.title}" from My Shelf?`)) return;
+  if (book.title === SAMPLE_DOC_TITLE) await metaWrite(SAMPLE_REMOVED_KEY, true);
   await deleteBookFromShelf(book.id, book.title);
   // The local delete is already done: the cloud row follows in the background so the shelf refresh
   // never waits on auth or the network.
@@ -3854,7 +4746,7 @@ async function removeShelfBook(book, mode) {
 function buildShelfResumeRow(book, mode) {
   const row = document.createElement('div');
   row.className = 'shelf-resume-row';
-  row.appendChild(buildContinueCard(book, 'Pick up where you left off'));
+  row.appendChild(buildContinueCard(book));
 
   const del = document.createElement('button');
   del.type = 'button';
@@ -3872,7 +4764,7 @@ async function renderContinueReading() {
   const slot = document.getElementById('continueReadingSlot');
   if (!slot) return;
   const book = lastReadBook(await getAllBooksFromShelf());
-  slot.replaceChildren(...(book ? [buildContinueCard(book, 'Continue reading', { compact: true })] : []));
+  slot.replaceChildren(...(book ? [buildContinueCard(book, { compact: true })] : []));
 }
 
 async function showShelfModal(mode = "shelf", options = {}) {
@@ -3886,7 +4778,7 @@ async function showShelfModal(mode = "shelf", options = {}) {
   shelfModalList.innerHTML = '';
 
   if (books.length === 0) {
-    shelfModalList.innerHTML = '<div style="text-align:center; padding:2rem; color:var(--text-muted); font-size:0.85rem;">No books saved yet. Tap "Open" to load a file.</div>';
+    shelfModalList.innerHTML = '<div style="text-align:center; padding:2rem; color:var(--text-muted); font-size:0.85rem;">No books saved yet. Tap "Open" to load a file, or try the 3-minute sample above.</div>';
   } else {
     const continueBook = lastReadBook(books);
     if (continueBook) shelfModalList.appendChild(buildShelfResumeRow(continueBook, mode));
@@ -3923,7 +4815,10 @@ async function showShelfModal(mode = "shelf", options = {}) {
     });
   }
   shelfModal.style.display = 'flex';
+  applyStorageScopeLabels();
   reportStorageUsage();
+  // Only worth asking the browser to protect once there is a shelf to protect.
+  if (books.length > 0) requestPersistentStorage().then(() => reportStorageUsage());
 
   if (!options.skipCloudSync) {
     // Background reconcile. A pull that stalls (dead network, hanging token refresh) can only leave
@@ -3946,6 +4841,8 @@ navMyShelf.addEventListener('click', () => showShelfModal("shelf"));
 // to open the menu to find the book they were in the middle of.
 const openShelfBtn = document.getElementById('openShelfBtn');
 if (openShelfBtn) openShelfBtn.addEventListener('click', () => showShelfModal('shelf'));
+const listenSampleNowBtn = document.getElementById('listenSampleNowBtn');
+if (listenSampleNowBtn) listenSampleNowBtn.addEventListener('click', () => { closeDrawer(); openSampleNow(); });
 
 // Reading progress hairline under the header: the always-visible answer to "how far in am I?".
 const readingProgressBar = document.getElementById('readingProgressBar');
@@ -4049,6 +4946,8 @@ addBookmarkBtn.addEventListener('click', async () => {
 async function showBookmarksModal(options = {}) {
   const marks = await getBookmarksFromDB();
   bookmarksModalList.innerHTML = '';
+  applyStorageScopeLabels();
+  const bookmarkScopeChip = activeSyncOwnerId ? 'Synced' : 'Device only';
 
   if (marks.length === 0) {
     bookmarksModalList.innerHTML = '<div style="text-align:center; padding:2rem; color:var(--text-muted); font-size:0.85rem;">No bookmarks saved yet.</div>';
@@ -4060,6 +4959,7 @@ async function showBookmarksModal(options = {}) {
         <div class="shelf-card-info">
           <span class="shelf-card-title">${escapeHtml(m.bookTitle)} — Page ${m.page + 1}</span>
           <span class="shelf-card-sub" style="font-style:italic;">"${escapeHtml((m.snippet || '').slice(0, 42))}..."</span>
+          <span style="align-self:flex-start; font-size:0.62rem; font-weight:600; letter-spacing:0.04em; text-transform:uppercase; color:var(--text-muted); border:1px solid var(--border); border-radius:999px; padding:0.05rem 0.4rem;">${bookmarkScopeChip}</span>
         </div>
         <div class="shelf-action-group">
           <button class="shelf-delete-btn" title="Delete bookmark"><svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-trash"/></svg></button>
@@ -4498,6 +5398,9 @@ async function checkSharedStudyPack() {
         studyPackBannerMeta.textContent = `"${currentDocName}" with ${annCount} note${annCount === 1 ? '' : 's'} & ${vocCount} term${vocCount === 1 ? '' : 's'}`;
       }
     }
+
+    // A shared pack is also a first document for anyone arriving from a WhatsApp link.
+    markDocumentRead();
 
     if (studyPackSaveBtn) {
       studyPackSaveBtn.addEventListener('click', async () => {
@@ -5137,6 +6040,10 @@ function openOptionsModal() {
   karaokeCalibrationContainer.style.display = highlightMode === 'word' ? 'block' : 'none';
   customOpenAiKeyInput.value = getByokKey('openai');
   customElevenKeyInput.value = getByokKey('eleven');
+  const caps = readActionCaps();
+  if (aiActionCapInput) aiActionCapInput.value = caps.aiOpsPerDay || '';
+  if (audioCharCapInput) audioCharCapInput.value = caps.audioCharsPerDay || '';
+  renderActionCapUsage();
   karaokeCalibrationSlider.value = userManualCalibration;
   updateSyncCalibrationLabel(userManualCalibration);
   optionsModal.style.display = 'flex';
@@ -5259,6 +6166,13 @@ saveOptionsBtn.addEventListener('click', () => {
   const openAiKey = customOpenAiKeyInput.value.trim();
   const elevenKey = customElevenKeyInput.value.trim();
   const calib = karaokeCalibrationSlider.value;
+  const nextCaps = saveActionCaps({
+    aiOpsPerDay: aiActionCapInput ? aiActionCapInput.value : 0,
+    audioCharsPerDay: audioCharCapInput ? audioCharCapInput.value : 0
+  });
+  if (aiActionCapInput) aiActionCapInput.value = nextCaps.aiOpsPerDay || '';
+  if (audioCharCapInput) audioCharCapInput.value = nextCaps.audioCharsPerDay || '';
+  renderActionCapUsage();
 
   localStorage.setItem('marginalia_font_face', selectedFont);
   localStorage.setItem('marginalia_font_size', selectedSize);
@@ -5305,6 +6219,7 @@ saveOptionsBtn.addEventListener('click', () => {
 // The Account window's HTML ships with demo values (U / user@example.com / Free Tier / 5,000 / 5,000).
 // Wipe them so nobody ever sees a pretend account: on page load, on sign-out, and whenever nobody is signed in.
 function resetProfileModalPlaceholders() {
+  currentPlanIsPro = false;
   profileModalAvatar.textContent = '';
   profileModalEmail.textContent = '';
   profileModalTier.textContent = '';
@@ -5355,7 +6270,9 @@ function openSignInDialog() {
 }
 
 async function openProfileModal() {
+  const loadToken = ++profileLoadToken;
   const user = await getSignedInUser();
+  if (loadToken !== profileLoadToken) return; // a newer open superseded this one
   if (!user) {
     openSignInDialog(); // not signed in: show the sign-in dialog, never the Account window
     return;
@@ -5366,27 +6283,47 @@ async function openProfileModal() {
 
   profileModalAvatar.textContent = initial;
   profileModalEmail.textContent = email;
+  profileModalTier.textContent = 'Loading your account…';
+  profileNeuralCount.textContent = '—';
+  profileSummaryCount.textContent = '—';
 
-  let { data: profile, error: profileError } = await supabaseClient
-    .from('profiles')
-    .select('neural_chars_remaining, summary_credits_remaining, tier, pro_tier, pro_expires_at, pro_quota_resets_at, topup_neural_chars, topup_ai_ops')
-    .eq('id', user.id)
-    .maybeSingle();
-
-  // If column error or schema cache issue, retry with base columns
-  if (profileError && /topup_neural_chars|topup_ai_ops|column/i.test(profileError.message || '')) {
-    console.warn('Retrying profile fetch without topup columns:', profileError.message);
-    const fallback = await supabaseClient
+  // Settle within 8s even if the network stalls: never leave the window on "Loading…".
+  const fetchProfile = async () => {
+    let { data: profile, error: profileError } = await supabaseClient
       .from('profiles')
-      .select('neural_chars_remaining, summary_credits_remaining, tier, pro_tier, pro_expires_at, pro_quota_resets_at')
+      .select('neural_chars_remaining, summary_credits_remaining, tier, pro_expires_at, pro_quota_resets_at, topup_neural_chars, topup_ai_ops')
       .eq('id', user.id)
       .maybeSingle();
-    profile = fallback.data;
-    profileError = fallback.error;
+
+    // If column error or schema cache issue, retry with base columns
+    if (profileError && /topup_neural_chars|topup_ai_ops|column/i.test(profileError.message || '')) {
+      console.warn('Retrying profile fetch without topup columns:', profileError.message);
+      const fallback = await supabaseClient
+        .from('profiles')
+        .select('neural_chars_remaining, summary_credits_remaining, tier, pro_expires_at, pro_quota_resets_at')
+        .eq('id', user.id)
+        .maybeSingle();
+      profile = fallback.data;
+      profileError = fallback.error;
+    }
+    return { profile, profileError };
+  };
+  const timeout = new Promise((resolve) => setTimeout(() => resolve({ profile: null, profileError: { message: 'Request timed out' } }), 8000));
+
+  let result;
+  try {
+    result = await Promise.race([fetchProfile(), timeout]);
+  } catch (e) {
+    result = { profile: null, profileError: { message: e && e.message ? e.message : 'Network error' } };
   }
+  if (loadToken !== profileLoadToken) return; // stale: a newer open replaced this one
+
+  const profile = result.profile;
+  const profileError = result.profileError;
 
   // A failed lookup must not be shown as real numbers (it used to fall back to a full 5,000 / 3)
   if (profileError) {
+    currentPlanIsPro = false;
     console.error('Failed to load profile details:', profileError);
     profileModalTier.textContent = "Couldn't load your account details";
     profileNeuralCount.textContent = '—';
@@ -5401,25 +6338,32 @@ async function openProfileModal() {
 
   const tier = profile?.tier || 'free';
   const allowance = planAllowance(profile);
+  currentPlanIsPro = Boolean(allowance);
   if (tier === 'pro') {
     profileModalTier.textContent = allowance
-      ? `🌟 ${planTierName(profile.pro_tier, allowance.name)} · until ${new Date(profile.pro_expires_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`
+      ? `🌟 ${PRICING.pro.name}${PRICING.pro.foundingRate ? ' (Founding Rate)' : ''} · until ${new Date(profile.pro_expires_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`
       : isProActiveClient(profile)
-        ? '🌟 Pro'
+        ? `🌟 ${PRICING.pro.name}`
         : '⚡ Free Trial Account (Pro expired)';
   } else {
     profileModalTier.textContent = '⚡ Free Trial Account';
   }
 
-  // The denominator is the allowance this account actually bought; free accounts get 5,000
-  const charAllowance = allowance ? allowance.neuralChars : 5000;
+  // Free accounts get the one-time trial; active Pro accounts get the monthly allowance.
+  const charAllowance = allowance ? allowance.neuralChars : FREE_NEURAL_CHARS;
   const chars = profile?.neural_chars_remaining ?? charAllowance;
-  profileNeuralCount.textContent = `${chars.toLocaleString()} / ${charAllowance.toLocaleString()} Chars`;
+  rememberQuota('audio', chars);
+  profileNeuralCount.textContent = allowance
+    ? `${chars.toLocaleString()} / ${charAllowance.toLocaleString()} cloud TTS chars left / mo`
+    : `${chars.toLocaleString()} / ${charAllowance.toLocaleString()} trial chars left`;
   const fillPct = Math.max(0, Math.min(100, (chars / charAllowance) * 100));
   profileNeuralProgress.style.width = `${fillPct}%`;
 
-  const summaries = profile?.summary_credits_remaining ?? (allowance ? allowance.summaries : 3);
-  profileSummaryCount.textContent = `${summaries} Remaining`;
+  const summaries = profile?.summary_credits_remaining ?? (allowance ? allowance.summaries : FREE_SUMMARY_CREDITS);
+  rememberQuota('ai', summaries);
+  profileSummaryCount.textContent = allowance
+    ? `${summaries.toLocaleString()} of ${PRO_SUMMARY_CREDITS} AI summaries left / mo`
+    : `${summaries.toLocaleString()} of ${FREE_SUMMARY_CREDITS} free summaries left`;
 
   // Paid allowances refill every period; say when, so a spent balance does not read as a dead end.
   // Free accounts never refill, so the line stays hidden for them.
@@ -5487,7 +6431,11 @@ profileOpenOptionsBtn.addEventListener('click', () => {
 
 profileUpgradeBtn.addEventListener('click', () => {
   closeModalById('profileModal');
-  openPaywall(); // lists every plan with the server's prices
+  openPaywall();
+});
+
+document.querySelectorAll('.currency-toggle-btn').forEach((btn) => {
+  btn.addEventListener('click', () => setProCurrency(btn.dataset.currency));
 });
 
 profileSignOutBtn.addEventListener('click', async () => {
@@ -5594,7 +6542,8 @@ async function updateAuthBadge(explicitRemaining = null) {
       .eq('id', session.user.id)
       .maybeSingle();
 
-    const remaining = profile ? profile.neural_chars_remaining : 5000;
+    const remaining = profile ? profile.neural_chars_remaining : FREE_NEURAL_CHARS;
+    rememberQuota('audio', remaining);
     setCreditBadge(initial, String(remaining.toLocaleString()));
   } else {
     if (hasByok) setCreditBadge('', 'BYOK Active');
@@ -5636,8 +6585,13 @@ function renderTurnstileWidget() {
     action: 'auth',
     callback: (token) => { captchaToken = token || ''; },
     'expired-callback': () => { captchaToken = ''; },
-    'error-callback': () => { captchaToken = ''; }
+    'error-callback': () => {
+      captchaToken = '';
+      if (typeof turnstileFallback !== 'undefined' && turnstileFallback) turnstileFallback.style.display = '';
+      if (typeof showAuthAlert === 'function') showAuthAlert("The verification widget couldn't load. Check your connection or disable any blockers, then try again.", 'error');
+    }
   });
+  if (typeof turnstileFallback !== 'undefined' && turnstileFallback) turnstileFallback.style.display = 'none';
   return true;
 }
 
@@ -5646,15 +6600,29 @@ function showCaptchaChallenge() {
   if (!TURNSTILE_SITE_KEY || !turnstileWrap || !turnstileWidgetEl) return;
   captchaRequired = true;
   turnstileWrap.style.display = '';
+  if (typeof turnstileFallback !== 'undefined' && turnstileFallback) turnstileFallback.style.display = 'none';
+
+  if (!(typeof window !== 'undefined' && window.turnstile)) {
+    if (typeof turnstileFallback !== 'undefined' && turnstileFallback) turnstileFallback.style.display = '';
+    if (typeof showAuthAlert === 'function') showAuthAlert("The verification widget couldn't load. Check your connection or disable any blockers, then try again.", 'error');
+  }
 
   if (renderTurnstileWidget() || turnstileWaitTimer) return;
 
   let attempts = 0;
   turnstileWaitTimer = setInterval(() => {
     attempts += 1;
-    if (renderTurnstileWidget() || attempts >= 40) {
+    if (renderTurnstileWidget()) {
+      if (typeof turnstileFallback !== 'undefined' && turnstileFallback) turnstileFallback.style.display = 'none';
       clearInterval(turnstileWaitTimer);
       turnstileWaitTimer = null;
+      return;
+    }
+    if (attempts >= 40) {
+      clearInterval(turnstileWaitTimer);
+      turnstileWaitTimer = null;
+      if (typeof turnstileFallback !== 'undefined' && turnstileFallback) turnstileFallback.style.display = '';
+      if (typeof showAuthAlert === 'function') showAuthAlert("The verification widget couldn't load. Check your connection or disable any blockers, then try again.", 'error');
     }
   }, 300);
 }
@@ -5861,6 +6829,8 @@ async function submitAuth(action) {
     setSyncOwner(session.user?.id || '');
     restoreProgressFromCloud();
     syncAllCloudData();
+    // A referral code parked before sign-up can only be credited now, to the account just created.
+    redeemPendingReferral();
 
     showAuthAlert(action === 'signup' ? 'Account created & signed in!' : 'Success! Signed in.', 'success');
     resetCaptchaChallenge();
@@ -6056,10 +7026,65 @@ function getActiveChapterText() {
   return flatten(bookPages[currentPage] || []);
 }
 
+function summarySourceText(mode) {
+  const flatten = (items) => items.map(it => typeof it === 'string' ? it : (it?.caption || '')).join(' ');
+  if (mode === 'chapter') return getActiveChapterText();
+  return flatten((bookPages || []).flat());
+}
+
+// Show a generated or saved summary in the reader while keeping the book underneath reachable.
+function presentSummaryText(text, label, sourceName) {
+  const sentences = splitIntoSentences(text);
+  if (!sentences.length) return false;
+  if (!originalBookPages) {
+    originalBookPages = bookPages;
+    originalDocName = currentDocName;
+    originalPage = currentPage;
+  }
+  bookPages = [];
+  for (let i = 0; i < sentences.length; i += 4) bookPages.push(sentences.slice(i, i + 4));
+  currentDocName = `${label || 'Summary'}:${sourceName || originalDocName}`;
+  docTitle.textContent = currentDocName;
+  summaryReturnSpan.style.display = 'inline-block';
+  currentPage = 0;
+  currentSentenceIdx = 0;
+  renderPage(0);
+  return true;
+}
+
+function refreshSummaryPreflight() {
+  if (!summaryPreflightEstimate || !summaryPreflightCap) return;
+  const chapterEstimate = estimateAiAction(summarySourceText('chapter').length);
+  const documentEstimate = estimateAiAction(summarySourceText('key_takeaways').length);
+  const remaining = readRememberedQuota('ai');
+  const caps = readActionCaps();
+  const usage = readActionUsage();
+  const byok = Boolean(localStorage.getItem('marginalia_byok_openai'));
+  const chapterGate = checkActionBudget({ kind: 'ai', estimate: chapterEstimate, caps, usage, remaining, funded: !byok });
+  const documentGate = checkActionBudget({ kind: 'ai', estimate: documentEstimate, caps, usage, remaining, funded: !byok });
+
+  summaryPreflightEstimate.textContent = `Section: 1 AI op · ${formatActionDuration(chapterEstimate.seconds)}  ·  Document: 1 AI op · ${formatActionDuration(documentEstimate.seconds)}`;
+  const balance = byok
+    ? 'Personal OpenAI key: no account credit is spent.'
+    : remaining === null
+      ? 'Credit balance will be checked when the request starts.'
+      : `${remaining.toLocaleString()} AI credit${remaining === 1 ? '' : 's'} available.`;
+  const capLine = caps.aiOpsPerDay > 0
+    ? ` Daily cap: ${usage.aiOps.toLocaleString()} of ${caps.aiOpsPerDay.toLocaleString()} AI actions used.`
+    : ' No daily AI cap. Set one in Options.';
+  const blocked = !chapterGate.ok || !documentGate.ok;
+  summaryPreflight.classList.toggle('blocked', blocked);
+  summaryPreflightCap.textContent = blocked
+    ? (chapterGate.ok ? documentGate.message : chapterGate.message)
+    : `${balance}${capLine}`;
+}
+
 summarizeBtn.addEventListener('click', async () => {
   if (originalBookPages) { showToast("Return to the book first (← Book) to summarize it again."); return; }
   const customOpenAi = getByokKey('openai');
   let notice = "Free offline summary: no key or account needed";
+  let isGuest = false;
+  let signedIn = false;
   if (customOpenAi) {
     notice = "Using your OpenAI key (AI summary)";
   } else {
@@ -6068,53 +7093,105 @@ summarizeBtn.addEventListener('click', async () => {
       try {
         const { data: { session } } = await supabaseClient.auth.getSession();
         if (session) {
-          const { data: profile } = await supabaseClient.from('profiles').select('summary_credits_remaining, tier, pro_tier, pro_expires_at').eq('id', session.user.id).maybeSingle();
+          signedIn = true;
+          const { data: profile } = await supabaseClient.from('profiles').select('summary_credits_remaining, tier, pro_expires_at').eq('id', session.user.id).maybeSingle();
           if (profile) {
             const allowance = planAllowance(profile);
+            currentPlanIsPro = Boolean(allowance);
+            const remainingOps = profile.summary_credits_remaining ?? (allowance ? allowance.summaries : FREE_SUMMARY_CREDITS);
+            rememberQuota('ai', remainingOps);
             if (allowance) {
-              notice = `Plan: ${planTierName(profile.pro_tier, allowance.name)} (${profile.summary_credits_remaining ?? 0} AI summaries left)`;
+              notice = `${PRICING.pro.name}: ${remainingOps} of ${PRO_SUMMARY_CREDITS} AI summaries left / mo`;
             } else {
-              const trials = profile.summary_credits_remaining ?? 3;
-              notice = trials > 0 ? `Free trial: ${trials} AI summaries left` : "AI trial used up: offline summary active";
+              notice = remainingOps > 0
+                ? `Free plan: ${remainingOps} of ${FREE_SUMMARY_CREDITS} free summaries left`
+                : `No AI summaries left — BYOK in Options is free, or upgrade to ${PRICING.pro.name}`;
             }
           }
         }
       } catch (e) { }
     }
+    if (!signedIn) {
+      const guest = await getGuestSummaryState();
+      if (guest.remaining <= 0) {
+        // The auth dialog already carries the value-first copy when it opens.
+        openSignInDialog();
+        return;
+      }
+      isGuest = true;
+      notice = guest.remaining === 1
+        ? '1 free AI summary left — no account needed.'
+        : `${guest.remaining} free AI summaries left — no account needed.`;
+    }
   }
   summaryTrialNotice.textContent = notice;
+  summaryTrialNotice.dataset.guest = isGuest ? '1' : '';
+  refreshSummaryPreflight();
   summaryModal.style.display = 'flex';
 });
 
+function showGuestSignInWall() {
+  openSignInDialog();
+  renderPage(currentPage);
+}
+
 async function triggerSummarize(mode) {
+  const runToken = ++summaryLoadToken;
   summaryModal.style.display = 'none';
   stopAudio();
 
   const customOpenAi = getByokKey('openai');
-  const flatten = (items) => items.map(it => typeof it === 'string' ? it : (it?.caption || '')).join(' ');
-  const text = mode === 'chapter' ? getActiveChapterText() : flatten(bookPages.flat());
+  const text = summarySourceText(mode);
   if (!text.trim()) { alert("No text to summarize."); return; }
 
+  const authToken = customOpenAi ? null : await getFreshAuthToken();
+  const guestState = (!customOpenAi && !authToken) ? await getGuestSummaryState() : null;
+  const isGuestSummary = Boolean(guestState && guestState.remaining > 0);
+  if (guestState && guestState.remaining <= 0) {
+    showGuestSignInWall();
+    return;
+  }
+
+  const summaryEstimate = estimateAiAction(text.length);
+  const budget = actionBudgetGate('ai', summaryEstimate, { funded: !customOpenAi && !isGuestSummary });
+  if (!budget.ok) {
+    showToast(budget.message);
+    refreshSummaryPreflight();
+    if (budget.reason === 'low-balance') openPaywall();
+    return;
+  }
+
+  const summaryBookTitle = currentDocName;
   contentPane.innerHTML = `<div style="text-align:center; padding:3rem; color:var(--text-muted); font-style:italic;">Generating summary...</div>`;
 
   let summary = '';
   let label = 'Summary';
+  let aiOpConsumed = false;
 
   try {
     if (customOpenAi) {
       try {
         summary = await summarizeWithOpenAI(text, mode, customOpenAi);
         label = 'AI Summary';
+        aiOpConsumed = true;
       } catch (e) {
         console.warn('OpenAI summary fallback:', e);
         showToast(`OpenAI key error (${e.message}). Using offline summary.`);
       }
     } else {
-      const token = await getFreshAuthToken();
+      const token = authToken;
       if (token) {
         try {
           const headers = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` };
-          const res = await fetch('/api/summarize', { method: 'POST', headers, body: JSON.stringify({ text, mode }) });
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 20000);
+          let res;
+          try {
+            res = await fetch('/api/summarize', { method: 'POST', headers, body: JSON.stringify({ text, mode }), signal: controller.signal });
+          } finally {
+            clearTimeout(timeoutId);
+          }
+          if (runToken !== summaryLoadToken) return; // a newer summary superseded this one
           const data = await res.json().catch(() => null);
           if (data && res.status === 401) {
             updateAuthBadge();
@@ -6124,21 +7201,29 @@ async function triggerSummarize(mode) {
             return;
           }
           if (data && (res.status === 402 || data.trialExhausted)) {
-            profileSummaryCount.textContent = '0 Remaining';
+            profileSummaryCount.textContent = currentPlanIsPro
+              ? `0 of ${PRO_SUMMARY_CREDITS} AI summaries left / mo`
+              : `0 of ${FREE_SUMMARY_CREDITS} free summaries left`;
             showToast("AI summaries used up. Using offline summary.");
+            openPaywall();
           } else if (explainAiRefusal(res.status, data && data.error, retryAfterSeconds(res, data))) {
             // Verification gate or rate limit: already explained; the offline summary below still reads.
           } else if (res.ok && data && data.summary) {
             summary = data.summary;
             label = 'AI Summary';
+            aiOpConsumed = true;
             // the server tells us exactly how many are left after this one
             if (data.unlimited) {
-              profileSummaryCount.textContent = 'Unlimited';
+              profileSummaryCount.textContent = 'Unlimited (BYOK)';
             } else if (typeof data.summaries_remaining === 'number') {
-              profileSummaryCount.textContent = `${data.summaries_remaining} Remaining`;
-              showToast(data.summaries_remaining === 0
+              rememberQuota('ai', data.summaries_remaining);
+              const rem = Math.max(0, data.summaries_remaining);
+              profileSummaryCount.textContent = currentPlanIsPro
+                ? `${rem} of ${PRO_SUMMARY_CREDITS} AI summaries left / mo`
+                : `${rem} of ${FREE_SUMMARY_CREDITS} free summaries left`;
+              showToast(rem === 0
                 ? "That was your last AI summary."
-                : `AI summaries left: ${data.summaries_remaining}`);
+                : `AI summaries left: ${rem}`);
             }
           } else {
             const why = (data && data.error) ? data.error : `server error ${res.status}`;
@@ -6146,6 +7231,45 @@ async function triggerSummarize(mode) {
           }
         } catch (e) {
           console.warn('Backend summary network fallback:', e);
+        }
+      } else if (isGuestSummary) {
+        try {
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 20000);
+          let res;
+          try {
+            res = await fetch('/api/summarize', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ text, mode, guest: true }),
+              signal: controller.signal
+            });
+          } finally {
+            clearTimeout(timeoutId);
+          }
+          if (runToken !== summaryLoadToken) return;
+          if (res.status === 429) {
+            // The server's one-summary guest allowance is already spent (for example after local
+            // storage was cleared). Treat it like the local limit and open the sign-in wall.
+            await markGuestSummaryUsed();
+            showGuestSignInWall();
+            return;
+          }
+          const data = await res.json().catch(() => null);
+          if (explainAiRefusal(res.status, data && data.error, retryAfterSeconds(res, data))) {
+            // Verification gate or rate limit: already explained; the offline summary below still reads.
+          } else if (res.ok && data && data.summary) {
+            summary = data.summary;
+            label = 'AI Summary';
+            aiOpConsumed = true;
+            await markGuestSummaryUsed();
+            summaryTrialNotice.textContent = 'Guest preview used — sign in to unlock remaining free trial summaries.';
+          } else {
+            const why = (data && data.error) ? data.error : `server error ${res.status}`;
+            showToast(`AI summary unavailable (${String(why).slice(0, 80)}). Using offline summary.`);
+          }
+        } catch (e) {
+          console.warn('Guest summary network fallback:', e);
         }
       }
     }
@@ -6155,24 +7279,12 @@ async function triggerSummarize(mode) {
       label = 'Offline Summary';
     }
     if (!summary.trim()) throw new Error("Couldn't find enough text to summarize.");
-
-    if (!originalBookPages) {
-      originalBookPages = bookPages;
-      originalDocName = currentDocName;
-      originalPage = currentPage;
-    }
-
-    const sents = splitIntoSentences(summary);
-    bookPages = [];
-    for (let i = 0; i < sents.length; i += 4) bookPages.push(sents.slice(i, i + 4));
-
-    currentDocName = `${label}:${originalDocName}`;
-    docTitle.textContent = currentDocName;
-    summaryReturnSpan.style.display = 'inline-block';
-
-    currentPage = 0;
-    currentSentenceIdx = 0;
-    renderPage(0);
+    if (aiOpConsumed) recordActionUsage('ai', 1);
+    if (runToken !== summaryLoadToken) return; // stale: do not overwrite the newer view
+    // Keep the summary beside the book so library search can find it offline and the reader can
+    // reopen it from the palette after a reload.
+    await saveSummaryToDB({ bookTitle: summaryBookTitle, mode, label, text: summary });
+    presentSummaryText(summary, label);
 
     isPlaying = true;
     playCurrentSentence();
@@ -6494,8 +7606,9 @@ function highlightActiveSentence() {
 }
 
 function highlightActiveWord(wIdx) {
+  // Always drop any stale highlight from a previous sentence before applying the new one.
+  document.querySelectorAll('.word.active-word').forEach(el => el.classList.remove('active-word'));
   if (highlightMode !== 'word') {
-    document.querySelectorAll('.word.active-word').forEach(el => el.classList.remove('active-word'));
     lastHighlightedWord = -1;
     return;
   }
@@ -6652,6 +7765,15 @@ async function playCurrentSentence() {
   if (!pageItems || pageItems.length === 0) return;
 
   if (currentSentenceIdx >= pageItems.length) {
+    // Sleep timer (chapter mode): stop at the chapter boundary instead of flipping pages.
+    if (sleepTimerMode === 'chapter' && currentPage + 1 >= sleepTimerChapterEnd) {
+      fireSleepTimerEnd();
+      return;
+    }
+    if (sleepTimerMode !== 'off' && sleepTimerExpired()) {
+      fireSleepTimerEnd();
+      return;
+    }
     if (autoFlipCheck.checked && currentPage < bookPages.length - 1) {
       currentPage++;
       currentSentenceIdx = 0;
@@ -6689,105 +7811,266 @@ async function playCurrentSentence() {
   }
 }
 
-function speakBrowser(text) {
+// --- BROWSER VOICE: VOICE READINESS, CHUNKING, WATCHDOG ---
+// A monotonic session token: every new browser utterance and every cancel bumps it, so an onend or
+// onerror delivered late (Safari and Android both do this) cannot advance currentSentenceIdx or
+// overwrite the state of a newer read.
+let browserSpeechToken = 0;
+
+// getVoices() is empty until the engine has loaded its list, which on Android Chrome and iOS Safari
+// can happen after the first speak(). Reading it too early silently falls back to the platform
+// default voice, so the first sentence waits for the list (or 1500ms, whichever comes first).
+let voicesReadyPromise = null;
+
+function voicesReady(timeoutMs = 1500) {
+  if (browserSpeech.getVoices().length > 0) return Promise.resolve(true);
+  if (voicesReadyPromise) return voicesReadyPromise;
+
+  voicesReadyPromise = new Promise((resolve) => {
+    let settled = false;
+    const settle = (ready) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (typeof browserSpeech.removeEventListener === 'function') {
+        browserSpeech.removeEventListener('voiceschanged', onVoicesChanged);
+      }
+      voicesReadyPromise = null; // a later call may find voices that arrived after the timeout
+      resolve(ready);
+    };
+    const onVoicesChanged = () => { if (browserSpeech.getVoices().length > 0) settle(true); };
+    const timer = setTimeout(() => settle(browserSpeech.getVoices().length > 0), timeoutMs);
+    if (typeof browserSpeech.addEventListener === 'function') {
+      browserSpeech.addEventListener('voiceschanged', onVoicesChanged);
+    }
+  });
+  return voicesReadyPromise;
+}
+
+// Engines silently cut a long utterance (Android Chrome after roughly 15-30 seconds, iOS Safari on
+// a long paragraph), so a page-length sentence is spoken as short chunks split at the best boundary
+// available. The chunks belong to one sentence: the karaoke word index continues across them.
+const SPEECH_CHUNK_MAX_CHARS = 150;
+const SPEECH_CHUNK_MIN_CHARS = 30;
+
+function splitSpeechChunks(text, maxChars = SPEECH_CHUNK_MAX_CHARS) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  if (clean.length <= maxChars) return [clean];
+
+  const lastMatch = (re, haystack) => {
+    let last = -1;
+    let m;
+    re.lastIndex = 0;
+    while ((m = re.exec(haystack)) !== null) {
+      last = m.index;
+      if (m.index === re.lastIndex) re.lastIndex += 1;
+    }
+    return last;
+  };
+
+  const chunks = [];
+  let rest = clean;
+  while (rest.length > maxChars) {
+    const window = rest.slice(0, maxChars);
+    // A chunk that ends where a speaker would pause sounds natural; one that ends mid-word does not.
+    // Clause punctuation first, then a sentence end, then the last space, and a hard cut only when
+    // the window has no boundary at all (one unbroken token).
+    let cut = -1;
+    const clauseAt = lastMatch(/[,;:]|\s[—–]\s/g, window);
+    const sentenceAt = lastMatch(/[.!?]["')\]]*\s/g, window);
+    const spaceAt = lastMatch(/\s/g, window);
+    for (const at of [clauseAt, sentenceAt, spaceAt]) {
+      if (at >= SPEECH_CHUNK_MIN_CHARS) { cut = at + 1; break; }
+    }
+    if (cut < 0) cut = maxChars;
+
+    const chunk = rest.slice(0, cut).trim();
+    if (chunk) chunks.push(chunk);
+    rest = rest.slice(cut).trim();
+  }
+  if (rest) chunks.push(rest);
+  return chunks;
+}
+
+// An engine that goes quiet without firing onend leaves the reader stuck on a sentence that never
+// advances — the "onend wedges" failure on mobile. After two quiet polls with nothing speaking and
+// nothing pending, the current chunk is abandoned and the next one starts.
+let browserSpeechWatchdogTimer = null;
+
+function stopBrowserSpeechWatchdog() {
+  if (browserSpeechWatchdogTimer) {
+    clearInterval(browserSpeechWatchdogTimer);
+    browserSpeechWatchdogTimer = null;
+  }
+}
+
+function armBrowserSpeechWatchdog(isLive, onStalled) {
+  stopBrowserSpeechWatchdog();
+  let quietPolls = 0;
+  browserSpeechWatchdogTimer = setInterval(() => {
+    if (!isLive()) { stopBrowserSpeechWatchdog(); return; }
+    if (browserSpeech.speaking || browserSpeech.pending) { quietPolls = 0; return; }
+    quietPolls += 1;
+    if (quietPolls < 2) return;
+    stopBrowserSpeechWatchdog();
+    onStalled();
+  }, 2000);
+}
+
+async function speakBrowser(text) {
+  // Everything below belongs to this one request. Cancelling, skipping or starting a new sentence
+  // bumps the token, so a late callback from the old chunk is ignored instead of advancing the read.
+  const token = ++browserSpeechToken;
   const wasBusy = browserSpeech.speaking || browserSpeech.pending;
+  stopBrowserSpeechWatchdog();
+  // Detach first: cancel() can deliver the old utterance's onend synchronously on some engines.
+  currentUtterance = null;
   browserSpeech.cancel();
   cancelWordAnimation();
 
+  const isLive = () => token === browserSpeechToken && isPlaying;
+
+  function finishSentence() {
+    if (!isLive()) return;
+    currentSentenceIdx++;
+    playCurrentSentence();
+  }
+
   const spokenText = normalizeForSpeech(text);
-  const utter = new SpeechSynthesisUtterance(spokenText);
-  currentUtterance = utter;
-  utter.rate = playbackSpeed;
-  utter.volume = playbackVolume;
-  applyChosenVoice(utter);
+  const chunks = splitSpeechChunks(spokenText);
+  if (chunks.length === 0) { finishSentence(); return; }
 
   // The cadence belongs to the voice: restore what this voice has already taught us about its pace
   learnedCadenceMultiplier = cadenceByVoice.get(voiceCadenceKey()) || learnedCadenceMultiplier;
-  const wordsArr = text.trim().split(/\s+/).filter(w => w.length > 0);
-  const computed = computeWordTimeline(wordsArr, playbackSpeed);
-  const timeline = computed.timeline;
-  estimatedSentenceDurationMs = computed.totalEstMs;
 
-  // Divisor for elapsed time: 1 until native boundaries prove the estimate is off, then the
-  // smoothed actual/estimated ratio for this voice (see nextAnchorRatio)
-  let anchorRatio = 1;
-  let utterStartedAt = 0;
+  let wordCursor = 0;
+  const planned = chunks.map((chunk) => {
+    const words = chunk.split(/\s+/).filter((w) => w.length > 0);
+    const plan = { text: chunk, words, wordStart: wordCursor };
+    wordCursor += words.length;
+    return plan;
+  });
 
-  utter.onboundary = (e) => {
-    if (currentUtterance !== utter || !e || e.name !== 'word' || !utterStartedAt) return;
-    const idx = wordIndexAtChar(text, e.charIndex);
-    if (timeline[idx]) {
-      anchorRatio = nextAnchorRatio(anchorRatio,
-        (performance.now() - utterStartedAt) / 1000,
-        timeline[idx].start);
+  await voicesReady();
+  if (!isLive()) return;
+
+  let chunkStartedAt = 0;
+  let chunkEstimateMs = 0;
+
+  function learnCadence() {
+    if (!chunkStartedAt || !(chunkEstimateMs > 400)) return;
+    const observedRatio = (performance.now() - chunkStartedAt) / chunkEstimateMs;
+    if (observedRatio >= 0.65 && observedRatio <= 1.6) {
+      learnedCadenceMultiplier = (learnedCadenceMultiplier * 0.6) + (observedRatio * 0.4);
+      cadenceByVoice.set(voiceCadenceKey(), learnedCadenceMultiplier);
     }
-    if (highlightMode === 'word') highlightActiveWord(idx);
-  };
+  }
 
-  utter.onstart = () => {
-    if (currentUtterance !== utter) return;
-    utterStartedAt = sentenceSpeechStartTime = performance.now();
-    anchorRatio = 1;
-    if (highlightMode !== 'word') return;
-    highlightActiveWord(0);
+  function speakChunk(index) {
+    if (!isLive()) return;
+    const plan = planned[index];
+    if (!plan) { finishSentence(); return; }
 
-    // The loop is never handed over to the boundary events: platforms that stop emitting them
-    // mid-sentence (Android does, on several voices) would freeze the highlight where they stopped.
-    // When boundaries do arrive they steer it instead, via anchorRatio.
-    function renderFrame() {
-      if (!isPlaying || highlightMode !== 'word' || currentUtterance !== utter) return;
-      const wallMs = performance.now() - utterStartedAt;
-      const elapsedSec = wallMs / 1000 / anchorRatio;
+    const computed = computeWordTimeline(plan.words, playbackSpeed);
+    const timeline = computed.timeline;
+    chunkEstimateMs = estimatedSentenceDurationMs = computed.totalEstMs;
+    chunkStartedAt = 0;
 
-      let activeIdx = 0;
-      for (let i = 0; i < timeline.length; i++) {
-        if (elapsedSec >= timeline[i].start) {
-          activeIdx = i;
-        } else {
-          break;
+    // Divisor for elapsed time: 1 until native boundaries prove the estimate is off, then the
+    // smoothed actual/estimated ratio for this voice (see nextAnchorRatio)
+    let anchorRatio = 1;
+
+    const utter = new SpeechSynthesisUtterance(plan.text);
+    // A live reference: Chrome has been known to collect an utterance only its own callbacks point
+    // at, which drops the rest of a long read.
+    currentUtterance = utter;
+    utter.rate = playbackSpeed;
+    utter.volume = playbackVolume;
+    applyChosenVoice(utter);
+
+    // The chunk is abandoned without its onend: move on rather than hang on a silent sentence.
+    const abandonChunk = () => {
+      if (currentUtterance !== utter) return;
+      currentUtterance = null;
+      stopBrowserSpeechWatchdog();
+      cancelWordAnimation();
+      learnCadence();
+      speakChunk(index + 1);
+    };
+
+    utter.onboundary = (e) => {
+      if (!isLive() || currentUtterance !== utter || !e || e.name !== 'word' || !chunkStartedAt) return;
+      const idx = wordIndexAtChar(plan.text, e.charIndex);
+      if (timeline[idx]) {
+        anchorRatio = nextAnchorRatio(anchorRatio,
+          (performance.now() - chunkStartedAt) / 1000,
+          timeline[idx].start);
+      }
+      if (highlightMode === 'word') highlightActiveWord(plan.wordStart + idx);
+    };
+
+    utter.onstart = () => {
+      if (!isLive() || currentUtterance !== utter) return;
+      chunkStartedAt = sentenceSpeechStartTime = performance.now();
+      anchorRatio = 1;
+      armBrowserSpeechWatchdog(isLive, abandonChunk);
+
+      if (highlightMode !== 'word') return;
+      highlightActiveWord(plan.wordStart);
+
+      // The loop is never handed over to the boundary events: platforms that stop emitting them
+      // mid-sentence (Android does, on several voices) would freeze the highlight where they stopped.
+      // When boundaries do arrive they steer it instead, via anchorRatio.
+      function renderFrame() {
+        if (!isLive() || highlightMode !== 'word' || currentUtterance !== utter) return;
+        const wallMs = performance.now() - chunkStartedAt;
+        const elapsedSec = wallMs / 1000 / anchorRatio;
+
+        let activeIdx = 0;
+        for (let i = 0; i < timeline.length; i++) {
+          if (elapsedSec >= timeline[i].start) {
+            activeIdx = i;
+          } else {
+            break;
+          }
+        }
+        highlightActiveWord(plan.wordStart + activeIdx);
+
+        // Keep animating for as long as this (possibly slower) voice is still expected to be speaking
+        if (wallMs < chunkEstimateMs * Math.max(1, anchorRatio) + 1500) {
+          wordAnimFrameId = requestAnimationFrame(renderFrame);
         }
       }
-      highlightActiveWord(activeIdx);
 
-      // Keep animating for as long as this (possibly slower) voice is still expected to be speaking
-      if (wallMs < estimatedSentenceDurationMs * Math.max(1, anchorRatio) + 1500) {
-        wordAnimFrameId = requestAnimationFrame(renderFrame);
-      }
-    }
+      wordAnimFrameId = requestAnimationFrame(renderFrame);
+    };
 
-    wordAnimFrameId = requestAnimationFrame(renderFrame);
-  };
+    utter.onend = () => {
+      // Ignore callbacks from an utterance that was cancelled/replaced (Safari fires these late)
+      if (currentUtterance !== utter) return;
+      currentUtterance = null;
+      stopBrowserSpeechWatchdog();
+      cancelWordAnimation();
+      learnCadence();
+      speakChunk(index + 1); // the sentence only advances after its last chunk
+    };
 
-  utter.onend = () => {
-    // Ignore callbacks from an utterance that was cancelled/replaced (Safari fires these late)
-    if (currentUtterance !== utter) return;
-    cancelWordAnimation();
+    utter.onerror = (e) => {
+      if (currentUtterance !== utter) return;
+      // cancel() reports 'interrupted'/'canceled' on iOS; that is not a real failure
+      if (e && (e.error === 'interrupted' || e.error === 'canceled')) return;
+      stopAudio();
+    };
 
-    if (utterStartedAt && estimatedSentenceDurationMs > 400) {
-      const actualElapsedMs = performance.now() - utterStartedAt;
-      const observedRatio = actualElapsedMs / estimatedSentenceDurationMs;
-      if (observedRatio >= 0.65 && observedRatio <= 1.6) {
-        learnedCadenceMultiplier = (learnedCadenceMultiplier * 0.6) + (observedRatio * 0.4);
-        cadenceByVoice.set(voiceCadenceKey(), learnedCadenceMultiplier);
-      }
-    }
+    // iOS drops a speak() issued immediately after cancel(); wait a beat only when we interrupted
+    // something, and only for the first chunk (later chunks follow their own onend).
+    const go = () => { if (isLive() && currentUtterance === utter) browserSpeech.speak(utter); };
+    if (wasBusy && index === 0) setTimeout(go, 80);
+    else go();
+  }
 
-    if (!isPlaying) return;
-    currentSentenceIdx++;
-    playCurrentSentence();
-  };
-
-  utter.onerror = (e) => {
-    if (currentUtterance !== utter) return;
-    // cancel() reports 'interrupted'/'canceled' on iOS; that is not a real failure
-    if (e && (e.error === 'interrupted' || e.error === 'canceled')) return;
-    stopAudio();
-  };
-
-  // iOS drops a speak() issued immediately after cancel(); wait a beat only when we interrupted something
-  const go = () => { if (currentUtterance === utter) browserSpeech.speak(utter); };
-  if (wasBusy) setTimeout(go, 80);
-  else go();
+  speakChunk(0);
 }
 
 // --- NEURAL AUDIO FETCH + PRELOAD ---
@@ -6920,7 +8203,20 @@ function declineStudioModelDownload() {
   });
   populateVoices();
   renderStudioStats();
-  showToast('Studio needs a one-time model download. Switched to Native Voice — choose Studio in Options when you have data.');
+  showToast('Studio needs a one-time model download. Switched to Basic Offline voice — choose Studio in Options when you have data.');
+}
+
+// A device that cannot start the WASM model still needs to read aloud. Switch to the browser's
+// built-in voice once and keep going instead of leaving playback stuck on an error.
+function fallbackStudioToBrowser() {
+  activeEngine = 'browser';
+  try { localStorage.setItem('marginalia_active_engine', 'browser'); } catch { }
+  document.querySelectorAll('.engine-tab').forEach((t) => {
+    t.classList.toggle('active', t.dataset.engine === 'browser');
+  });
+  populateVoices();
+  renderStudioStats();
+  showToast('Studio neural voice could not start on this device. Switched to Basic Offline voice.');
 }
 
 // What to tell the reader when the on-device engine cannot start, which depends on whether the model
@@ -6929,10 +8225,10 @@ function studioVoiceErrorMessage() {
   const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
   if (studioModelReady()) {
     return offline
-      ? 'Studio could not start its voice while offline. Switch to Native Voice to keep reading.'
-      : 'Studio could not start its on-device voice. Try again, or switch to Native Voice.';
+                ? 'Studio could not start its voice while offline. Switch to Basic Offline voice to keep reading.'
+          : 'Studio could not start its on-device voice. Try again, or switch to Basic Offline voice.';
   }
-  return 'Studio (On-Device) voice needs an internet connection once to download the model (~85 MB). Switch to Native Voice for offline reading right now.';
+  return 'Studio (On-Device) voice needs an internet connection once to download the model (~85 MB). Switch to Basic Offline voice for offline reading right now.';
 }
 
 function studioModelStatusText() {
@@ -7805,6 +9101,18 @@ async function getNeuralAudioSrc(text) {
     const customEleven = getByokKey('eleven');
     const token = await getFreshAuthToken();
 
+    // A cloud voice spends the reader's account characters unless they brought a key. Check before
+    // the request so a nearly-empty balance is named clearly instead of surfacing as a 402 mid-book.
+    const audioBudget = actionBudgetGate('audio', estimateAudioAction(spokenText), {
+      funded: !customOpenAi && !customEleven
+    });
+    if (!audioBudget.ok) {
+      const budgetError = new Error(audioBudget.message);
+      budgetError.status = 402;
+      budgetError.code = 'ACTION_CAP_REACHED';
+      throw budgetError;
+    }
+
     // Ask for the raw mp3: about a third smaller than base64 JSON and no decoding step
     const headers = { 'Content-Type': 'application/json', 'Accept': 'audio/mpeg' };
     if (token) headers['Authorization'] = `Bearer ${token}`;
@@ -7864,8 +9172,11 @@ async function getNeuralAudioSrc(text) {
     }
 
     if (remaining !== null && remaining !== undefined && remaining !== '') {
-      updateAuthBadge(Number.isNaN(Number(remaining)) ? remaining : Number(remaining));
+      const remainingNumber = Number(remaining);
+      if (Number.isFinite(remainingNumber)) rememberQuota('audio', remainingNumber);
+      updateAuthBadge(Number.isNaN(remainingNumber) ? remaining : remainingNumber);
     }
+    recordActionUsage('audio', spokenText.length);
     cacheAudio(key, src);
     return src;
   })();
@@ -7893,17 +9204,32 @@ async function canExportAudio() {
 
   const { data: profile } = await supabaseClient
     .from('profiles')
-    .select('tier, pro_tier, pro_expires_at')
+    .select('tier, pro_expires_at')
     .eq('id', session.user.id)
     .maybeSingle();
 
-  if (profile && isProActiveClient(profile)) {
-    const tier = profile.pro_tier;
-    if (tier === 'pro_ng' || tier === 'pro_intl' || tier === 'student' || tier === 'studio' || profile.tier === 'pro') {
-      return true;
-    }
+  return Boolean(profile && isProActiveClient(profile));
+}
+
+// Export uses the same persistent and in-memory clips as playback, so it must quote only what it
+// would actually synthesize. The returned blob is reused by the export loop instead of looked up
+// twice. A failed read is a cache miss, not an export failure.
+async function getCachedAudioBlobForExport(text, cacheKey) {
+  const stored = await getAudioFromIdbCache(cacheKey);
+  if (stored && stored.size > 0) return stored;
+  const memoryKey = neuralCacheKey(text, 1);
+  // A streamed Studio sentence holds only its first clause in memory. Reusing that would cut the
+  // exported sentence short, so let the export path ask for and complete the full clip instead.
+  if (typeof wasmClauseStreams !== 'undefined' && wasmClauseStreams.has(memoryKey)) return null;
+  const hit = audioPreloadCache.get(memoryKey);
+  if (!hit || !hit.src) return null;
+  try {
+    const response = await fetch(hit.src);
+    const blob = await response.blob();
+    return blob.size > 0 ? blob : null;
+  } catch {
+    return null;
   }
-  return false;
 }
 
 function getActiveChapterSentences() {
@@ -7933,11 +9259,49 @@ async function exportAudioForSentences(sentences, titlePrefix) {
     return;
   }
 
+  const engine = activeEngine;
+  const cacheEngine = engine === 'wasm' ? wasmCacheEngine() : engine;
+  const voiceId = (engine === 'wasm' && (!voicePicker.value || !['heart', 'michael', 'emma'].includes(voicePicker.value)))
+    ? 'heart'
+    : voicePicker.value;
+  const speed = 1; // exports are always normal pace
+  const hasByok = Boolean(localStorage.getItem('marginalia_byok_openai') || localStorage.getItem('marginalia_byok_eleven'));
+  const hostedCloud = engine !== 'wasm' && engine !== 'browser' && !hasByok;
+
+  // Quote and gate only the clips that are not already cached. Counting a cached sentence would
+  // refuse an export the reader can already play, even though replaying it costs no characters.
+  const preparedClips = [];
+  for (const sentence of sentences) {
+    const cacheKey = await computeAudioCacheKey(cacheEngine, voiceId, speed, sentence);
+    preparedClips.push({ sentence, blob: await getCachedAudioBlobForExport(sentence, cacheKey) });
+  }
+  const cachedIndexes = new Set();
+  preparedClips.forEach((clip, index) => { if (clip.blob) cachedIndexes.add(index); });
+  const exportEstimate = estimateAudioExportAction(sentences, cachedIndexes);
+  const exportDuration = estimateAudioAction(sentences.join(' '), speed);
+  const exportBudget = actionBudgetGate('audio', exportEstimate, { funded: hostedCloud });
+  if (!exportBudget.ok) {
+    showToast(exportBudget.message);
+    if (exportBudget.reason === 'low-balance') openPaywall();
+    return;
+  }
+
   const exportModal = document.getElementById('audioExportModal');
   const statusText = document.getElementById('audioExportStatusText');
   const progressBar = document.getElementById('audioExportProgressBar');
   const cancelBtn = document.getElementById('audioExportCancelBtn');
   const titleEl = document.getElementById('audioExportTitle');
+  const preflightEl = document.getElementById('audioExportPreflight');
+  if (preflightEl) {
+    const creditLine = !hostedCloud
+      ? (engine === 'wasm' || engine === 'browser'
+        ? ' · on-device voice, no account characters'
+        : ' · personal key, no account characters')
+      : exportEstimate.characters > 0
+        ? ` · ${exportEstimate.characters.toLocaleString()} neural characters for ${exportEstimate.uncachedSentences} new clip${exportEstimate.uncachedSentences === 1 ? '' : 's'}`
+        : ' · all clips cached, no account characters';
+    preflightEl.textContent = `Estimate: ${formatActionDuration(exportDuration.seconds)}${creditLine}`;
+  }
 
   if (exportModal) exportModal.style.display = 'flex';
   if (progressBar) progressBar.style.width = '0%';
@@ -7967,14 +9331,8 @@ async function exportAudioForSentences(sentences, titlePrefix) {
     modalObserver.observe(exportModal, { attributes: true, attributeFilter: ['style'] });
   }
 
-  const engine = activeEngine;
   // Studio downloads a .wav, the cloud voice an .mp3: say which one this export is actually making.
   if (titleEl) titleEl.innerHTML = `<svg class="ui-icon" aria-hidden="true"><use href="icons/ui-sprite.svg#i-download"/></svg> Exporting Audio (${engine === 'wasm' ? '.wav' : '.mp3'})`;
-  const cacheEngine = engine === 'wasm' ? wasmCacheEngine() : engine;
-  const voiceId = (engine === 'wasm' && (!voicePicker.value || !['heart', 'michael', 'emma'].includes(voicePicker.value)))
-    ? 'heart'
-    : voicePicker.value;
-  const speed = 1; // exports are always normal pace
 
   // Studio appends each clip to one growing file image as it is synthesized; the cloud voice still
   // concatenates finished frames. Either way only the finished file is downloaded.
@@ -7985,12 +9343,12 @@ async function exportAudioForSentences(sentences, titlePrefix) {
   try {
     for (let i = 0; i < total; i++) {
       if (cancelled) break;
-      const s = sentences[i];
+      const clip = preparedClips[i];
+      const s = clip.sentence;
       if (statusText) statusText.textContent = `Processing sentence ${i + 1} of ${total}...`;
       if (progressBar) progressBar.style.width = `${Math.round(((i) / total) * 100)}%`;
 
-      const cacheKey = await computeAudioCacheKey(cacheEngine, voiceId, speed, s);
-      let blob = await getAudioFromIdbCache(cacheKey);
+      let blob = clip.blob;
 
       if (!blob) {
         const src = await getNeuralAudioSrc(s, { speed, signal: controller.signal }); // exports are always normal pace
@@ -8499,6 +9857,11 @@ async function speakServerless(text, opts = {}) {
     } else if (err && explainAiRefusal(err.status, err.code, err.retryAfter,
       () => showToast('AI reading is available again — press play to continue.'))) {
       // stopAudio() above already paused playback; the notice carries the countdown and next step.
+    } else if (err && err.code === 'ACTION_CAP_REACHED') {
+      showToast(err.message || 'This audio action is past your daily cap.');
+    } else if (err && (err.status === 402 || err.code === 'NEURAL_QUOTA_EXCEEDED')) {
+      showToast(`Studio Cloud Voice trial used up. Upgrade to ${PRICING.pro.name} for ${PRO_NEURAL_CHARS.toLocaleString()} chars/month, or switch to an on-device voice.`);
+      openPaywall();
     } else if (err && err.code === 'OPENAI_TTS_RETIRED' && activeEngine !== 'wasm') {
       if (standalone) {
         // A tap-to-hear selection stays on the voice the reader picked; only reading continues.
@@ -8508,7 +9871,12 @@ async function speakServerless(text, opts = {}) {
         switchToStudioVoice();
       }
     } else if (activeEngine === 'wasm') {
-      showToast(err.message || 'Could not start Studio on-device voice.');
+      fallbackStudioToBrowser();
+      if (!standalone) {
+        // stopAudio() cleared isPlaying above; resume on the fallback voice once.
+        isPlaying = true;
+        setTimeout(() => { if (isPlaying) playCurrentSentence(); }, 60);
+      }
     } else {
       alert(err.message);
     }
@@ -8820,6 +10188,11 @@ function seekToFraction(frac) {
 // Skip ±N seconds of narration at the current speed (≈N seconds of speech).
 function skipBySeconds(seconds) {
   if (!bookPages || bookPages.length === 0) return;
+  if (currentPage < 0) currentPage = 0;
+  if (currentPage >= bookPages.length) currentPage = bookPages.length - 1;
+  document.querySelectorAll('.word.active-word').forEach(el => el.classList.remove('active-word'));
+  if (typeof lastHighlightedWord !== 'undefined') lastHighlightedWord = -1;
+  try { cancelWordAnimation(); } catch (e) {}
   let wordsToMove = Math.abs(seconds) * 1000 * playbackSpeed / MS_PER_WORD;
   let page = currentPage;
   let sIdx = currentSentenceIdx;
@@ -8966,13 +10339,23 @@ function sleepTimerExpired() {
   return sleepTimerMode === 'minutes' && Date.now() >= sleepTimerEndsAt;
 }
 
+// Both the countdown interval and the sentence-boundary check watch this timer, so a boundary that
+// lands on the same tick used to stop playback and announce it twice.
+let sleepTimerFiring = false;
+
 function fireSleepTimerEnd() {
-  const wasChapter = sleepTimerMode === 'chapter';
-  clearSleepTimer();
-  stopAudio();
-  showToast(wasChapter
-    ? '🌙 End of chapter reached — playback stopped.'
-    : '🌙 Sleep timer finished — playback stopped.');
+  if (sleepTimerFiring) return;
+  sleepTimerFiring = true;
+  try {
+    const wasChapter = sleepTimerMode === 'chapter';
+    clearSleepTimer();
+    stopAudio();
+    showToast(wasChapter
+      ? '🌙 End of chapter reached — playback stopped.'
+      : '🌙 Sleep timer finished — playback stopped.');
+  } finally {
+    sleepTimerFiring = false;
+  }
 }
 
 function startMinuteSleepTimer(minutes) {
@@ -9001,6 +10384,13 @@ function startChapterSleepTimer() {
   showToast('🌙 Sleep timer set: playback stops at the end of this chapter.');
 }
 
+window.addEventListener('focus', () => {
+  if (sleepTimerMode !== 'off') {
+    if (sleepTimerExpired()) fireSleepTimerEnd();
+    else updateSleepTimerUI();
+  }
+});
+
 sleepTimerBtn.addEventListener('click', () => {
   updateSleepTimerUI();
   sleepTimerModal.style.display = 'flex';
@@ -9020,16 +10410,558 @@ document.querySelectorAll('.sleep-option').forEach(btn => {
   });
 });
 
-// --- IN-BOOK SEARCH ---
+// --- ACTION PREFLIGHT & DAILY CAPS ---
+// A long summary or a chapter export can spend real money. The reader sees an estimate before the
+// action starts and can set a daily ceiling; the same gate runs on automatic cloud playback so a
+// nearly-empty balance is named instead of turning into a stream of provider failures.
+const ACTION_CAPS_KEY = 'marginalia_action_caps';
+const ACTION_QUOTA_KEY = 'marginalia_quota_cache';
+const ACTION_USAGE_PREFIX = 'marginalia_action_usage_';
+const ACTION_CAP_DEFAULTS = { aiOpsPerDay: 0, audioCharsPerDay: 0 };
+const MS_PER_WORD_ESTIMATE = 400;
+
+function normalizeActionCaps(value) {
+  const source = value && typeof value === 'object' ? value : {};
+  const clamp = (n, max) => {
+    const parsed = Number(n);
+    if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+    return Math.min(max, Math.floor(parsed));
+  };
+  return {
+    aiOpsPerDay: clamp(source.aiOpsPerDay, 1000),
+    audioCharsPerDay: clamp(source.audioCharsPerDay, 5000000)
+  };
+}
+
+function readActionCaps() {
+  try {
+    return normalizeActionCaps(JSON.parse(localStorage.getItem(ACTION_CAPS_KEY) || '{}'));
+  } catch {
+    return { ...ACTION_CAP_DEFAULTS };
+  }
+}
+
+function saveActionCaps(caps) {
+  const normalized = normalizeActionCaps(caps);
+  try { localStorage.setItem(ACTION_CAPS_KEY, JSON.stringify(normalized)); } catch { }
+  return normalized;
+}
+
+function actionUsageDayKey(now = Date.now()) {
+  const d = new Date(now);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function readActionUsage(now = Date.now()) {
+  const key = ACTION_USAGE_PREFIX + actionUsageDayKey(now);
+  try {
+    const parsed = JSON.parse(localStorage.getItem(key) || '{}');
+    return {
+      aiOps: Math.max(0, Number(parsed.aiOps) || 0),
+      audioChars: Math.max(0, Number(parsed.audioChars) || 0)
+    };
+  } catch {
+    return { aiOps: 0, audioChars: 0 };
+  }
+}
+
+function recordActionUsage(kind, amount, now = Date.now()) {
+  const add = Math.max(0, Math.floor(Number(amount) || 0));
+  if (!add) return readActionUsage(now);
+  const usage = readActionUsage(now);
+  if (kind === 'ai') usage.aiOps += add;
+  else if (kind === 'audio') usage.audioChars += add;
+  try {
+    localStorage.setItem(ACTION_USAGE_PREFIX + actionUsageDayKey(now), JSON.stringify(usage));
+  } catch { }
+  try { renderActionCapUsage(); } catch { }
+  return usage;
+}
+
+function readRememberedQuota(kind) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(ACTION_QUOTA_KEY) || '{}');
+    return raw && typeof raw[kind] === 'number' ? raw[kind] : null;
+  } catch {
+    return null;
+  }
+}
+
+function rememberQuota(kind, value) {
+  if (value === null || value === undefined || value === '') return;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return;
+  try {
+    let cache = {};
+    try { cache = JSON.parse(localStorage.getItem(ACTION_QUOTA_KEY) || '{}') || {}; } catch { cache = {}; }
+    cache[kind] = Math.max(0, Math.floor(n));
+    localStorage.setItem(ACTION_QUOTA_KEY, JSON.stringify(cache));
+  } catch { }
+}
+
+function estimateAiAction(chars = 0) {
+  const length = Math.max(0, Number(chars) || 0);
+  return {
+    kind: 'ai',
+    ops: 1,
+    characters: length,
+    seconds: Math.max(3, Math.min(90, Math.ceil(length / 900)))
+  };
+}
+
+function estimateAudioAction(text = '', speed = 1) {
+  const value = String(text || '');
+  const words = (value.trim().match(/\S+/g) || []).length;
+  const rate = Number(speed) > 0 ? Number(speed) : 1;
+  return {
+    kind: 'audio',
+    characters: value.length,
+    words,
+    seconds: Math.ceil((words * MS_PER_WORD_ESTIMATE) / 1000 / rate)
+  };
+}
+
+function estimateAudioExportAction(sentences, cachedIndexes) {
+  const list = Array.isArray(sentences) ? sentences : [];
+  const cached = cachedIndexes instanceof Set ? cachedIndexes : new Set(Array.isArray(cachedIndexes) ? cachedIndexes : []);
+  const billable = list.filter((_sentence, index) => !cached.has(index));
+  return {
+    ...estimateAudioAction(billable.join(' '), 1),
+    uncachedSentences: billable.length,
+    cachedSentences: list.length - billable.length
+  };
+}
+
+function formatActionDuration(seconds) {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  if (total < 60) return `${Math.max(1, total)}s`;
+  const minutes = Math.round(total / 60);
+  if (minutes < 60) return `~${minutes} min`;
+  return `~${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+function checkActionBudget(input) {
+  const { kind, estimate, caps, usage, remaining, funded = true } = input || {};
+  const normalizedCaps = normalizeActionCaps(caps);
+  const used = usage && typeof usage === 'object' ? usage : { aiOps: 0, audioChars: 0 };
+  const required = kind === 'audio'
+    ? Math.max(0, Math.floor(Number(estimate && estimate.characters) || 0))
+    : Math.max(0, Math.floor(Number(estimate && estimate.ops) || 0));
+  const already = kind === 'audio'
+    ? Math.max(0, Number(used.audioChars) || 0)
+    : Math.max(0, Number(used.aiOps) || 0);
+  const cap = kind === 'audio' ? normalizedCaps.audioCharsPerDay : normalizedCaps.aiOpsPerDay;
+
+  if (cap > 0 && already + required > cap) {
+    return {
+      ok: false,
+      reason: 'cap',
+      required,
+      already,
+      cap,
+      message: kind === 'audio'
+        ? `This would pass today's ${cap.toLocaleString()}-character audio cap. Raise it in Options or wait until tomorrow.`
+        : `This would pass today's ${cap.toLocaleString()}-action AI cap. Raise it in Options or wait until tomorrow.`
+    };
+  }
+
+  if (funded && remaining !== null && remaining !== undefined && Number.isFinite(Number(remaining)) && Number(remaining) < required) {
+    return {
+      ok: false,
+      reason: 'low-balance',
+      required,
+      already,
+      cap,
+      remaining: Math.max(0, Number(remaining) || 0),
+      message: kind === 'audio'
+        ? `Not enough neural voice characters left for this (${Math.max(0, Number(remaining) || 0).toLocaleString()} available). Add a refill, use a personal key, or switch to Studio on-device voice.`
+        : `Not enough AI credits left for this (${Math.max(0, Number(remaining) || 0).toLocaleString()} available). Add a refill, use a personal key, or upgrade.`
+    };
+  }
+
+  return { ok: true, required, already, cap, remaining: remaining === undefined ? null : remaining };
+}
+
+function actionBudgetGate(kind, estimate, options = {}) {
+  const funded = options.funded !== false;
+  const remaining = options.remaining !== undefined
+    ? options.remaining
+    : readRememberedQuota(kind === 'audio' ? 'audio' : 'ai');
+  return checkActionBudget({
+    kind,
+    estimate,
+    caps: readActionCaps(),
+    usage: readActionUsage(),
+    remaining,
+    funded
+  });
+}
+
+function renderActionCapUsage() {
+  const el = document.getElementById('actionCapUsage');
+  if (!el) return;
+  const usage = readActionUsage();
+  el.textContent = `Today: ${usage.aiOps.toLocaleString()} AI action${usage.aiOps === 1 ? '' : 's'} · ${usage.audioChars.toLocaleString()} audio characters`;
+}
+
+// --- OFFLINE LIBRARY SEARCH INDEX ---
+// Books, annotations, bookmarks and saved summaries are flattened into search_index. The index is
+// derived data: a signature over the source rows says when it is stale, so a search never returns a
+// deleted book or a note edited on another day without rebuilding first.
+const SEARCH_INDEX_META_KEY = '__library_meta__';
+const SEARCH_INDEX_SCHEMA = 1;
+const SEARCH_MAX_RESULTS = 100;
+const LIBRARY_SEARCH_MAX_RESULTS = 60;
+
+function librarySearchTextForItem(item) {
+  if (!item) return '';
+  if (typeof item === 'string') return item;
+  if (item.type === 'image') return item.caption || '';
+  return item.text || item.caption || '';
+}
+
+function libraryPageText(page) {
+  return (Array.isArray(page) ? page : [])
+    .map(librarySearchTextForItem)
+    .filter((text) => text && text.trim())
+    .join(' ');
+}
+
+function buildLibrarySearchEntries(sources) {
+  const { books = [], annotations = [], bookmarks = [], summaries = [] } = sources || {};
+  const entries = [];
+  for (const book of books) {
+    if (!book || typeof book.title !== 'string') continue;
+    const pages = Array.isArray(book.pages) ? book.pages : [];
+    const bookKey = book.id === undefined || book.id === null ? book.title : book.id;
+    pages.forEach((page, pageIdx) => {
+      const text = libraryPageText(page);
+      if (!text.trim()) return;
+      entries.push({
+        key: `book:${bookKey}:${pageIdx}`,
+        type: 'book',
+        bookId: book.id === undefined ? null : book.id,
+        bookTitle: book.title,
+        title: book.title,
+        page: pageIdx,
+        sentenceIdx: 0,
+        text,
+        searchText: text.toLowerCase(),
+        updatedAt: Number(book.updatedAt) || 0
+      });
+    });
+  }
+
+  for (const ann of annotations) {
+    if (!ann || typeof ann.bookTitle !== 'string') continue;
+    const text = [ann.quoteText, ann.noteText].filter(Boolean).join(' ');
+    if (!text.trim()) continue;
+    entries.push({
+      key: `annotation:${ann.id === undefined ? `${ann.bookTitle}:${ann.page}:${ann.sentenceIdx}` : ann.id}`,
+      type: 'annotation',
+      id: ann.id === undefined ? null : ann.id,
+      bookTitle: ann.bookTitle,
+      title: ann.noteText || ann.quoteText || ann.bookTitle,
+      page: Number(ann.page) || 0,
+      sentenceIdx: Number(ann.sentenceIdx) || 0,
+      text,
+      searchText: text.toLowerCase(),
+      updatedAt: Number(ann.updatedAt) || Number(ann.createdAt) || 0
+    });
+  }
+
+  for (const mark of bookmarks) {
+    if (!mark || typeof mark.bookTitle !== 'string') continue;
+    const text = String(mark.snippet || '');
+    if (!text.trim()) continue;
+    entries.push({
+      key: `bookmark:${mark.id === undefined ? `${mark.bookTitle}:${mark.page}:${mark.sentenceIdx}` : mark.id}`,
+      type: 'bookmark',
+      id: mark.id === undefined ? null : mark.id,
+      bookTitle: mark.bookTitle,
+      title: text,
+      page: Number(mark.page) || 0,
+      sentenceIdx: Number(mark.sentenceIdx) || 0,
+      text,
+      searchText: text.toLowerCase(),
+      updatedAt: Number(mark.updatedAt) || Number(mark.createdAt) || 0
+    });
+  }
+
+  for (const summary of summaries) {
+    if (!summary || typeof summary.bookTitle !== 'string' || typeof summary.text !== 'string') continue;
+    const text = summary.text;
+    if (!text.trim()) continue;
+    entries.push({
+      key: `summary:${summary.key}`,
+      type: 'summary',
+      summaryKey: summary.key,
+      bookTitle: summary.bookTitle,
+      title: summary.label || 'Saved summary',
+      page: 0,
+      sentenceIdx: 0,
+      text,
+      searchText: text.toLowerCase(),
+      updatedAt: Number(summary.updatedAt) || Number(summary.createdAt) || 0
+    });
+  }
+
+  entries.sort((a, b) => a.key.localeCompare(b.key));
+  return entries;
+}
+
+function librarySearchSignature(sources) {
+  const { books = [], annotations = [], bookmarks = [], summaries = [] } = sources || {};
+  const parts = [];
+  for (const book of books) {
+    if (!book || typeof book.title !== 'string') continue;
+    const pageCount = Array.isArray(book.pages) ? book.pages.length : 0;
+    parts.push(`b:${book.id === undefined ? book.title : book.id}:${Number(book.updatedAt) || 0}:${pageCount}:${book.title.length}`);
+  }
+  for (const ann of annotations) {
+    if (!ann) continue;
+    parts.push(`a:${ann.id === undefined ? `${ann.bookTitle}:${ann.page}:${ann.sentenceIdx}` : ann.id}:${Number(ann.updatedAt) || Number(ann.createdAt) || 0}:${String(ann.quoteText || '').length + String(ann.noteText || '').length}`);
+  }
+  for (const mark of bookmarks) {
+    if (!mark) continue;
+    parts.push(`m:${mark.id === undefined ? `${mark.bookTitle}:${mark.page}:${mark.sentenceIdx}` : mark.id}:${Number(mark.updatedAt) || Number(mark.createdAt) || 0}:${String(mark.snippet || '').length}`);
+  }
+  for (const summary of summaries) {
+    if (!summary) continue;
+    parts.push(`s:${summary.key}:${Number(summary.updatedAt) || Number(summary.createdAt) || 0}:${String(summary.text || '').length}`);
+  }
+  parts.sort();
+  let hash = 2166136261;
+  for (const part of parts) {
+    for (let i = 0; i < part.length; i++) {
+      hash ^= part.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    hash ^= 0x1f;
+    hash = Math.imul(hash, 16777619);
+  }
+  return `${parts.length}:${(hash >>> 0).toString(16)}`;
+}
+
+function libraryIndexIsStale(meta, signature) {
+  if (!meta || meta.key !== SEARCH_INDEX_META_KEY) return true;
+  if (Number(meta.schema) !== SEARCH_INDEX_SCHEMA) return true;
+  return String(meta.signature || '') !== String(signature || '');
+}
+
+async function readLibraryIndexEntries() {
+  return withIdbStore('search_index', 'readonly', (store, _tx, resolve) => {
+    const req = store.getAll();
+    req.onsuccess = () => resolve((req.result || []).filter((entry) => entry && entry.key !== SEARCH_INDEX_META_KEY));
+    req.onerror = () => resolve([]);
+  }, []);
+}
+
+async function ensureLibrarySearchIndex(options = {}) {
+  const force = Boolean(options.force);
+  const [books, annotations, bookmarks, allSummaries] = await Promise.all([
+    getAllBooksFromShelf(),
+    getAnnotationsFromDB(null),
+    getBookmarksFromDB(),
+    withIdbStore('summaries', 'readonly', (store, _tx, resolve) => {
+      const req = store.getAll();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => resolve([]);
+    }, [])
+  ]);
+  const summaries = (allSummaries || []).filter((summary) => recordOwnerId(summary) === activeSyncOwnerId);
+  const signature = librarySearchSignature({ books, annotations, bookmarks, summaries });
+  const existingEntries = force ? [] : await readLibraryIndexEntries();
+  const meta = existingEntries.length
+    ? await withIdbStore('search_index', 'readonly', (store, _tx, resolve) => {
+      const req = store.get(SEARCH_INDEX_META_KEY);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    }, null)
+    : null;
+
+  if (!force && existingEntries.length && !libraryIndexIsStale(meta, signature)) {
+    return { entries: existingEntries, rebuilt: false, signature, indexedAt: Number(meta && meta.builtAt) || 0 };
+  }
+
+  const entries = buildLibrarySearchEntries({ books, annotations, bookmarks, summaries });
+  const builtAt = Date.now();
+  await withIdbStore('search_index', 'readwrite', (store, tx, resolve) => {
+    store.clear();
+    for (const entry of entries) store.put(entry);
+    store.put({
+      key: SEARCH_INDEX_META_KEY,
+      schema: SEARCH_INDEX_SCHEMA,
+      signature,
+      count: entries.length,
+      builtAt
+    });
+    tx.oncomplete = () => resolve(true);
+    tx.onerror = () => resolve(false);
+    tx.onabort = () => resolve(false);
+  }, false);
+  return { entries, rebuilt: true, signature, indexedAt: builtAt };
+}
+
+async function invalidateLibrarySearchIndex() {
+  await withIdbStore('search_index', 'readwrite', (store, tx, resolve) => {
+    store.delete(SEARCH_INDEX_META_KEY);
+    tx.oncomplete = () => resolve(true);
+    tx.onerror = () => resolve(false);
+  }, false);
+}
+
+function searchSnippetFor(text, query, radius = 70) {
+  const source = String(text || '');
+  const q = String(query || '').trim().toLowerCase();
+  const at = q ? source.toLowerCase().indexOf(q) : -1;
+  if (at === -1) return source.length > radius * 2 ? `${source.slice(0, radius * 2)}…` : source;
+  const start = Math.max(0, at - radius);
+  const end = Math.min(source.length, at + q.length + radius);
+  return `${start > 0 ? '…' : ''}${source.slice(start, end)}${end < source.length ? '…' : ''}`;
+}
+
+function scoreLibrarySearchEntry(entry, tokens, phrase, now = Date.now()) {
+  const text = String(entry.searchText || entry.text || '').toLowerCase();
+  const title = String(entry.title || entry.bookTitle || '').toLowerCase();
+  let score = 0;
+  if (phrase && text.includes(phrase)) score += 26;
+  if (phrase && title.includes(phrase)) score += 34;
+  for (const token of tokens) {
+    let hits = 0;
+    let at = text.indexOf(token);
+    while (at !== -1 && hits < 8) { hits += 1; at = text.indexOf(token, at + token.length); }
+    score += hits * 2;
+    if (title.includes(token)) score += 9;
+  }
+  const typeWeight = { annotation: 15, summary: 14, bookmark: 8, book: 1 };
+  score += typeWeight[entry.type] || 0;
+  const updatedAt = Number(entry.updatedAt) || 0;
+  if (updatedAt > 0) {
+    const ageDays = Math.max(0, (now - updatedAt) / 86400000);
+    score += Math.max(0, 2.5 - ageDays / 45);
+  }
+  return score;
+}
+
+function searchLibraryEntries(entries, query, options) {
+  const opts = options || {};
+  const phrase = String(query || '').trim().toLowerCase();
+  const tokens = phrase.split(/\s+/).filter(Boolean);
+  if (!tokens.length) return [];
+  const limit = Math.max(1, Math.min(LIBRARY_SEARCH_MAX_RESULTS, Number(opts.limit) || LIBRARY_SEARCH_MAX_RESULTS));
+  const now = Number(opts.now) || Date.now();
+  const results = [];
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (!entry || entry.key === SEARCH_INDEX_META_KEY) continue;
+    const text = String(entry.searchText || entry.text || '').toLowerCase();
+    if (!tokens.every((token) => text.includes(token))) continue;
+    results.push({
+      entry,
+      score: scoreLibrarySearchEntry(entry, tokens, phrase, now),
+      snippet: searchSnippetFor(entry.text, phrase)
+    });
+  }
+  results.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if ((Number(b.entry.updatedAt) || 0) !== (Number(a.entry.updatedAt) || 0)) {
+      return (Number(b.entry.updatedAt) || 0) - (Number(a.entry.updatedAt) || 0);
+    }
+    return String(a.entry.title || '').localeCompare(String(b.entry.title || ''));
+  });
+  return results.slice(0, limit);
+}
+
+async function searchLibrary(query) {
+  const index = await ensureLibrarySearchIndex();
+  return {
+    results: searchLibraryEntries(index.entries, query),
+    rebuilt: index.rebuilt,
+    indexedAt: index.indexedAt,
+    count: index.entries.length
+  };
+}
+
+// The account comes first so two readers summarizing the same book and mode keep separate rows.
+function savedSummaryKey(bookTitle, mode, ownerId) {
+  return `${String(ownerId || 'local')}::${bookTitle}::${mode || 'summary'}`;
+}
+
+async function saveSummaryToDB({ bookTitle, mode, label, text, createdAt }) {
+  if (!bookTitle || !text) return false;
+  const key = savedSummaryKey(bookTitle, mode, activeSyncOwnerId);
+  const now = Number(createdAt) || Date.now();
+  const ok = await withIdbStore('summaries', 'readwrite', (store, tx, resolve) => {
+    store.put({
+      key,
+      bookTitle,
+      mode: mode || 'summary',
+      label: label || 'Summary',
+      text,
+      ownerId: activeSyncOwnerId,
+      createdAt: now,
+      updatedAt: now
+    });
+    tx.oncomplete = () => resolve(true);
+    tx.onerror = () => resolve(false);
+    tx.onabort = () => resolve(false);
+  }, false);
+  if (ok) invalidateLibrarySearchIndex().catch(() => { });
+  return ok;
+}
+
+async function getSavedSummary(key) {
+  if (!key) return null;
+  return withIdbStore('summaries', 'readonly', (store, _tx, resolve) => {
+    const req = store.get(key);
+    req.onsuccess = () => {
+      const saved = req.result || null;
+      resolve(saved && recordOwnerId(saved) === activeSyncOwnerId ? saved : null);
+    };
+    req.onerror = () => resolve(null);
+  }, null);
+}
+
+// --- IN-BOOK SEARCH + LIBRARY COMMAND PALETTE ---
 const searchModal = document.getElementById('searchModal');
 const openSearchBtn = document.getElementById('openSearchBtn');
 const searchInput = document.getElementById('searchInput');
 const searchStatus = document.getElementById('searchStatus');
 const searchResultsList = document.getElementById('searchResultsList');
+const searchDocTab = document.getElementById('searchDocTab');
+const searchLibraryTab = document.getElementById('searchLibraryTab');
 
-const SEARCH_MAX_RESULTS = 100;
 let searchDebounceTimer = null;
 let searchFlashTimer = null;
+let searchMode = 'document';
+let librarySearchToken = 0;
+
+function getChapterTitleForPage(pageIdx) {
+  if (!bookChapters || bookChapters.length === 0) return '';
+  return getCurrentChapter(pageIdx).title || '';
+}
+
+function flashSearchHit(sentenceIdx) {
+  const el = document.getElementById(`sent-${sentenceIdx}`);
+  if (!el) return;
+  el.classList.add('search-hit');
+  if (searchFlashTimer) clearTimeout(searchFlashTimer);
+  searchFlashTimer = setTimeout(() => el.classList.remove('search-hit'), 2800);
+}
+
+function jumpToSearchMatch(m) {
+  const items = bookPages[m.page];
+  if (!items) return;
+  stopAudio();
+  currentPage = m.page;
+  currentSentenceIdx = Math.min(m.sentence, Math.max(0, items.length - 1));
+  closeModalById('searchModal');
+  renderPage(currentPage);   // re-centres and highlights the matched sentence
+  flashSearchHit(currentSentenceIdx);
+}
 
 // Pure function (no DOM access) so it can be tested on its own: case-insensitive matches of
 // `query` across the book's pages. One result per sentence; image blocks are searched by caption.
@@ -9059,31 +10991,7 @@ function findSearchMatches(pages, query, maxResults = SEARCH_MAX_RESULTS) {
   return matches;
 }
 
-function getChapterTitleForPage(pageIdx) {
-  if (!bookChapters || bookChapters.length === 0) return '';
-  return getCurrentChapter(pageIdx).title || '';
-}
-
-function flashSearchHit(sentenceIdx) {
-  const el = document.getElementById(`sent-${sentenceIdx}`);
-  if (!el) return;
-  el.classList.add('search-hit');
-  if (searchFlashTimer) clearTimeout(searchFlashTimer);
-  searchFlashTimer = setTimeout(() => el.classList.remove('search-hit'), 2800);
-}
-
-function jumpToSearchMatch(m) {
-  const items = bookPages[m.page];
-  if (!items) return;
-  stopAudio();
-  currentPage = m.page;
-  currentSentenceIdx = Math.min(m.sentence, Math.max(0, items.length - 1));
-  closeModalById('searchModal');
-  renderPage(currentPage);   // re-centres and highlights the matched sentence
-  flashSearchHit(currentSentenceIdx);
-}
-
-function renderSearchResults(query) {
+function renderDocumentSearchResults(query) {
   const q = String(query || '').trim();
   searchResultsList.innerHTML = '';
 
@@ -9094,7 +11002,7 @@ function renderSearchResults(query) {
 
   const matches = findSearchMatches(bookPages, q);
   if (matches.length === 0) {
-    searchStatus.textContent = `No matches for "${q}".`;
+    searchStatus.textContent = `No matches for "${q}" in this document. Try Whole library.`;
     return;
   }
 
@@ -9102,7 +11010,7 @@ function renderSearchResults(query) {
 
   matches.forEach(m => {
     const card = document.createElement('div');
-    card.className = 'shelf-card';
+    card.className = 'shelf-card search-result-item';
     const chapterTitle = getChapterTitleForPage(m.page);
     card.innerHTML = `
       <div class="shelf-card-info">
@@ -9118,37 +11026,239 @@ function renderSearchResults(query) {
   });
 }
 
-function openSearchModal() {
-  searchModal.style.display = 'flex';
-  searchInput.value = '';
-  renderSearchResults('');
-  setTimeout(() => searchInput.focus(), 60);
+function highlightSearchText(text, query) {
+  const q = String(query || '').trim();
+  const source = String(text || '');
+  if (!q) return escapeHtml(source);
+  const at = source.toLowerCase().indexOf(q.toLowerCase());
+  if (at === -1) return escapeHtml(source);
+  return escapeHtml(source.slice(0, at)) + '<mark>' + escapeHtml(source.slice(at, at + q.length)) + '</mark>' + escapeHtml(source.slice(at + q.length));
 }
 
-openSearchBtn.addEventListener('click', openSearchModal);
+const LIBRARY_COMMANDS = [
+  { id: 'shelf', label: 'Open My Shelf', hint: 'Browse and resume saved books', run: () => showShelfModal('shelf') },
+  { id: 'import', label: 'Open a document', hint: 'Import EPUB, PDF, DOCX, text or markdown', run: () => openImportModal() },
+  { id: 'bookmarks', label: 'Open Bookmarks', hint: 'Jump to saved passages', run: () => showBookmarksModal() },
+  { id: 'annotations', label: 'Open Margin Notes & Highlights', hint: 'Review notes from this library', run: () => showAnnotationsModal() },
+  { id: 'study', label: 'Export Study Kit', hint: 'Markdown and Anki cards from notes', run: () => showStudyKitModal() },
+  { id: 'drill', label: 'Start Audio Drill', hint: 'Active recall from your notes', run: () => openAudioDrillModal() },
+  { id: 'summary', label: 'Generate a summary', hint: 'Summarize the current section or document', run: () => summarizeBtn.click() },
+  { id: 'companion', label: 'Open Reading Companion', hint: 'Explain, question and discuss the current passage', run: () => openCompanionDrawer() },
+  { id: 'jump', label: 'Jump to a page or chapter', hint: 'Navigate the open document', run: () => openJumpModal() },
+  { id: 'options', label: 'Open Reading Options', hint: 'Voice, typography, caps and custom keys', run: () => openOptionsModal() }
+];
 
-searchInput.addEventListener('input', () => {
-  if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
-  searchDebounceTimer = setTimeout(() => renderSearchResults(searchInput.value), 180);
-});
+function libraryCommandMatches(query) {
+  const q = String(query || '').replace(/^>/, '').trim().toLowerCase();
+  return LIBRARY_COMMANDS.filter((command) => {
+    if (!q) return true;
+    return `${command.label} ${command.hint}`.toLowerCase().includes(q);
+  });
+}
 
-searchInput.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') {
-    const first = searchResultsList.querySelector('.shelf-card');
-    if (first) first.click();
+function appendLibraryCommandCard(command) {
+  const card = document.createElement('div');
+  card.className = 'shelf-card search-result-item command-result';
+  card.innerHTML = `
+    <div class="shelf-card-info">
+      <span class="library-result-type">Command</span>
+      <span class="shelf-card-title">${escapeHtml(command.label)}</span>
+      <span class="shelf-card-sub">${escapeHtml(command.hint)}</span>
+    </div>
+    <div class="shelf-action-group"><span style="font-size:0.8rem; color:var(--accent); font-weight:600;">Run →</span></div>
+  `;
+  card.addEventListener('click', () => {
+    closeModalById('searchModal');
+    command.run();
+  });
+  searchResultsList.appendChild(card);
+}
+
+function renderLibraryCommands(query) {
+  const matches = libraryCommandMatches(query);
+  searchResultsList.innerHTML = '';
+  searchStatus.textContent = matches.length
+    ? `${matches.length} command${matches.length === 1 ? '' : 's'} — type to search books, notes, bookmarks and summaries.`
+    : 'No command matches. Type to search the whole library.';
+  matches.forEach(appendLibraryCommandCard);
+}
+
+async function openLibrarySearchResult(result) {
+  const entry = result && result.entry;
+  if (!entry) return;
+  const books = await getAllBooksFromShelf();
+  const book = books.find((candidate) => candidate && candidate.title === entry.bookTitle);
+  if (!book) {
+    showToast('That book is no longer on this device. Open My Shelf to re-import it.');
+    return;
   }
-});
 
-// Esc closes the new modals; "/" opens search (like a desktop reader) when not typing
-// (Modal Escape is handled by the modal focus manager above, which also restores focus.)
+  closeModalById('searchModal');
+  await openShelfBook(book);
+
+  if (entry.type === 'summary') {
+    const saved = await getSavedSummary(entry.summaryKey);
+    if (!saved) {
+      showToast('That saved summary is no longer on this device.');
+      return;
+    }
+    presentSummaryText(saved.text, saved.label, saved.bookTitle);
+    return;
+  }
+
+  const page = Math.max(0, Math.min(Number(entry.page) || 0, Math.max(0, bookPages.length - 1)));
+  const items = bookPages[page] || [];
+  currentPage = page;
+  currentSentenceIdx = Math.max(0, Math.min(Number(entry.sentenceIdx) || 0, Math.max(0, items.length - 1)));
+  renderPage(currentPage);
+}
+
+function buildLibraryResultCard(result, query) {
+  const entry = result.entry;
+  const card = document.createElement('div');
+  card.className = 'shelf-card search-result-item library-result';
+  const labels = { book: 'Book', annotation: 'Note', bookmark: 'Bookmark', summary: 'Summary' };
+  const detail = entry.type === 'book'
+    ? `Page ${entry.page + 1}`
+    : entry.type === 'summary'
+      ? 'Saved summary'
+      : `Page ${entry.page + 1}`;
+  card.innerHTML = `
+    <div class="shelf-card-info">
+      <span class="library-result-type">${labels[entry.type] || 'Result'}</span>
+      <span class="shelf-card-title">${escapeHtml(entry.title || entry.bookTitle)}</span>
+      <span class="shelf-card-sub">${escapeHtml(entry.bookTitle)} · ${escapeHtml(detail)}</span>
+      <span class="shelf-card-sub library-result-snippet">${highlightSearchText(result.snippet, query)}</span>
+    </div>
+    <div class="shelf-action-group"><span style="font-size:0.8rem; color:var(--accent); font-weight:600;">Open →</span></div>
+  `;
+  card.addEventListener('click', () => openLibrarySearchResult(result));
+  return card;
+}
+
+async function renderLibrarySearchResults(query) {
+  const q = String(query || '').trim();
+  const token = ++librarySearchToken;
+  if (!q || q.startsWith('>')) {
+    renderLibraryCommands(q);
+    return;
+  }
+
+  const commandMatches = libraryCommandMatches(q);
+  const commandLabel = `${commandMatches.length} command${commandMatches.length === 1 ? '' : 's'}`;
+  searchResultsList.innerHTML = '';
+  searchStatus.textContent = commandMatches.length
+    ? `${commandLabel} · Searching books, notes, bookmarks and summaries…`
+    : 'Searching books, notes, bookmarks and summaries…';
+  commandMatches.forEach(appendLibraryCommandCard);
+  try {
+    const payload = await searchLibrary(q);
+    if (token !== librarySearchToken || searchMode !== 'library') return;
+    const parts = [];
+    if (commandMatches.length) parts.push(commandLabel);
+    if (payload.results.length) {
+      parts.push(`${payload.results.length}${payload.results.length >= LIBRARY_SEARCH_MAX_RESULTS ? '+' : ''} result${payload.results.length === 1 ? '' : 's'} · ${payload.count} indexed passages`);
+    } else {
+      parts.push(`No library matches for "${q}"`);
+    }
+    searchStatus.textContent = parts.join(' · ');
+    payload.results.forEach((result) => searchResultsList.appendChild(buildLibraryResultCard(result, q)));
+  } catch (err) {
+    if (token !== librarySearchToken) return;
+    searchStatus.textContent = commandMatches.length
+      ? `${commandLabel} · library search is unavailable right now.`
+      : 'The library index could not be read. Try again.';
+    console.warn('Library search failed:', err);
+  }
+}
+
+function setSearchMode(mode) {
+  searchMode = mode === 'library' ? 'library' : 'document';
+  const library = searchMode === 'library';
+  if (searchDocTab) {
+    searchDocTab.classList.toggle('active', !library);
+    searchDocTab.setAttribute('aria-selected', String(!library));
+  }
+  if (searchLibraryTab) {
+    searchLibraryTab.classList.toggle('active', library);
+    searchLibraryTab.setAttribute('aria-selected', String(library));
+  }
+  if (searchInput) {
+    searchInput.placeholder = library
+      ? 'Search books, notes, bookmarks, summaries…'
+      : 'Search this document...';
+  }
+  if (searchResultsList) searchResultsList.innerHTML = '';
+  renderSearchResults(searchInput ? searchInput.value : '');
+}
+
+function renderSearchResults(query) {
+  if (searchMode === 'library') {
+    renderLibrarySearchResults(query);
+    return;
+  }
+  renderDocumentSearchResults(query);
+}
+
+function openSearchModal(mode = 'document') {
+  searchModal.style.display = 'flex';
+  if (searchInput) searchInput.value = '';
+  setSearchMode(mode);
+  setTimeout(() => searchInput && searchInput.focus(), 60);
+}
+
+if (openSearchBtn) openSearchBtn.addEventListener('click', () => openSearchModal('document'));
+if (searchDocTab) searchDocTab.addEventListener('click', () => setSearchMode('document'));
+if (searchLibraryTab) searchLibraryTab.addEventListener('click', () => setSearchMode('library'));
+
+const navLibrarySearch = document.getElementById('navLibrarySearch');
+if (navLibrarySearch) {
+  navLibrarySearch.addEventListener('click', () => {
+    closeDrawer();
+    openSearchModal('library');
+  });
+}
+
+if (searchInput) {
+  searchInput.addEventListener('input', () => {
+    if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = setTimeout(() => renderSearchResults(searchInput.value), 180);
+  });
+
+  searchInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      const first = searchResultsList.querySelector('.search-result-item');
+      if (first) first.click();
+    }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      const items = Array.from(searchResultsList.querySelectorAll('.search-result-item'));
+      if (!items.length) return;
+      e.preventDefault();
+      const active = items.findIndex((item) => item.classList.contains('search-result-active'));
+      let next = e.key === 'ArrowDown' ? active + 1 : active - 1;
+      if (next < 0) next = items.length - 1;
+      if (next >= items.length) next = 0;
+      items.forEach((item, idx) => item.classList.toggle('search-result-active', idx === next));
+      items[next].scrollIntoView({ block: 'nearest' });
+    }
+  });
+}
+
+// Esc closes the new modals; "/" opens document search and Cmd/Ctrl+K opens the library palette
+// from anywhere, including while a field is focused.
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
+    return;
+  }
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && String(e.key).toLowerCase() === 'k') {
+    e.preventDefault();
+    openSearchModal('library');
     return;
   }
   if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey &&
     !/^(input|textarea|select)$/i.test(e.target?.tagName || '')) {
     e.preventDefault();
-    openSearchModal();
+    openSearchModal('document');
   }
 });
 
@@ -9186,6 +11296,11 @@ const savedEngine = localStorage.getItem('marginalia_active_engine') || '';
 if (savedEngine && voicePresets[savedEngine] && savedEngine !== activeEngine) {
   activeEngine = savedEngine;
   document.querySelectorAll('.engine-tab').forEach(t => t.classList.toggle('active', t.dataset.engine === savedEngine));
+}
+// No WebAssembly means the on-device neural engine cannot run at all: start on Basic Offline.
+if (typeof WebAssembly === 'undefined') {
+  activeEngine = 'browser';
+  document.querySelectorAll('.engine-tab').forEach(t => t.classList.toggle('active', t.dataset.engine === 'browser'));
 }
 
 if (activeEngine === 'wasm' && typeof window !== 'undefined') {
@@ -9385,7 +11500,7 @@ async function explainDiagram(imgSrc, captionText = "") {
 
     if (res.status === 402 || data.trialExhausted) {
       // Vision AI is on the same two-bucket AI-ops model as /api/summarize.
-      paywallModal.style.display = 'flex';
+      openPaywall();
       renderPage(currentPage);
       return;
     }
@@ -9842,7 +11957,8 @@ async function ocrScannedPdf(lib, uint8) {
       continue;
     }
     if (res.status === 402) {
-      // Out of free credits: keep the pages already read and say where it stopped.
+      // Out of free credits: show the Upgrade modal, keep the pages already read and say where it stopped.
+      if (typeof openPaywall === 'function') openPaywall();
       const reason = data.error || 'AI credits ran out.';
       if (pages.length === 0) throw new Error(reason);
       pages.push({
@@ -9999,16 +12115,25 @@ function repairSavedPages(pages) {
   return MarginaliaText.repairSavedPages(pages);
 }
 
-function persistLoadedBook(signedIn, options = {}) {
+async function persistLoadedBook(signedIn, options = {}) {
   requestPersistentStorage();
-  saveBookToShelf(currentDocName, bookPages, bookChapters, options);
+  const ok = await saveBookToShelf(currentDocName, bookPages, bookChapters, options);
+  if (!ok) {
+    // A failed or partial save must not leave a dead entry on My Shelf.
+    try { await deleteBookFromShelfByTitle(currentDocName); } catch (e) { }
+    try { await deletePdfBinaryFromDB(currentDocName); } catch (e) { }
+    showToast('Could not save that book to My Shelf.');
+    return false;
+  }
   if (signedIn) showFullAccessNotice();
   else showTeaserAccessNotice();
+  return true;
 }
 
 // PRIMARY FILE IMPORT AND DOCUMENT LOADER
 async function loadDocumentFile(file) {
   if (!file) return;
+  const loadToken = ++documentLoadToken;
 
   stopAudio();
   currentDocName = file.name;
@@ -10018,9 +12143,11 @@ async function loadDocumentFile(file) {
 
   try {
     const signedIn = await isUserSignedIn();
+    if (loadToken !== documentLoadToken) return; // a newer document load superseded this one
     const result = signedIn
       ? await processUploadedDocument(file)
       : await processUploadedDocumentFreemium(file);
+    if (loadToken !== documentLoadToken) return;
 
     bookPages = result.pages;
     bookChapters = result.chapters || [{ title: "Beginning", pageIndex: 0 }];
@@ -10049,11 +12176,18 @@ async function loadDocumentFile(file) {
       closePageViewDrawer();
     }
 
+    if (loadToken !== documentLoadToken) return;
     await refreshCurrentDocAnnotations();
+    if (loadToken !== documentLoadToken) return;
     renderPage(0);
-    persistLoadedBook(signedIn, { originalPdf: pdfBuf });
+    await persistLoadedBook(signedIn, { originalPdf: pdfBuf });
+    markDocumentRead();
   } catch (err) {
     preloadStatus.textContent = "Error";
+    // Roll back any partially written shelf entry or orphaned PDF binary so My Shelf never
+    // shows a dead, unopenable book after a failed or interrupted import.
+    try { await deleteBookFromShelfByTitle(currentDocName); } catch (e) { }
+    try { await deletePdfBinaryFromDB(currentDocName); } catch (e) { }
     alert(err.message);
     renderPage(currentPage);
   } finally {
@@ -10112,7 +12246,8 @@ async function importWebArticle(url) {
     renderPage(0);
 
     const signedIn = await isUserSignedIn();
-    persistLoadedBook(signedIn);
+    await persistLoadedBook(signedIn);
+    markDocumentRead();
   } catch (err) {
     preloadStatus.textContent = 'Error';
     alert(err.message);
@@ -10219,8 +12354,12 @@ initIndexedDB()
   .catch(() => {})
   .finally(() => {
     renderPage(0);
+    // Seed in the background so a slow IndexedDB open never delays the first page paint.
+    seedSampleDocumentIfNeeded().then(() => renderContinueReading()).catch(() => {});
     checkShareHandoff();
     checkSharedStudyPack();
+    captureReferralCode();
+    redeemPendingReferral();
   });
 populateVoices();
 updateAuthBadge();
@@ -10282,11 +12421,11 @@ async function confirmCheckoutReturn() {
   while (Date.now() < deadline) {
     const { data: profile } = await supabaseClient
       .from('profiles')
-      .select('tier, pro_tier, pro_expires_at')
+      .select('tier, pro_expires_at')
       .eq('id', session.user.id)
       .maybeSingle();
     if (profile && isProActiveClient(profile)) {
-      const name = planTierName(profile.pro_tier, PLAN_ALLOWANCES[profile.pro_tier]?.name || 'Pro');
+      const name = PRICING.pro.name;
       const until = new Date(profile.pro_expires_at)
         .toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
       showToast(`✅ Payment confirmed — you are on ${name} until ${until}.`);

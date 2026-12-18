@@ -34,29 +34,42 @@ const studioYearly = getPlan('studio_yearly');
 
 // ---------------------------------------------------------------- plan table
 
-test('lists Student Pass then Pro Studio, each monthly -> 3 months -> 12 months', () => {
-  assert.deepEqual(PRO_PLANS.map((p) => p.id), [
-    'student_monthly', 'student_quarterly', 'student_yearly',
-    'studio_monthly', 'studio_quarterly', 'studio_yearly'
-  ]);
-  assert.equal(DEFAULT_PLAN_ID, 'student_monthly', 'the cheapest entry price is the default');
-  assert.deepEqual(PRO_PLANS.map((p) => p.days), [30, 90, 365, 30, 90, 365]);
+test('lists only the two active Pro plans: monthly then yearly', () => {
+  assert.deepEqual(PRO_PLANS.map((p) => p.id), ['pro_monthly', 'pro_yearly']);
+  assert.equal(DEFAULT_PLAN_ID, 'pro_monthly', 'the monthly plan is the default');
+  assert.deepEqual(PRO_PLANS.map((p) => p.days), [30, 365]);
+  assert.deepEqual(PRO_PLANS.map((p) => p.months), [1, 12]);
 });
 
-test('the naira market keeps the proposed prices', () => {
-  assert.equal(planAmount(studentMonthly, 'NGN'), 200000, 'Student Pass is ₦2,000 / month');
-  assert.equal(planAmount(studioMonthly, 'NGN'), 500000, 'Pro Studio is ₦5,000 / month');
-  assert.equal(proPriceDisplay(planAmount(studentMonthly, 'NGN'), 'NGN'), '₦2,000');
-  assert.equal(proPriceDisplay(planAmount(studioMonthly, 'NGN'), 'NGN'), '₦5,000');
+test('legacy student, studio and quarterly plan ids still resolve for old checkout metadata', () => {
+  for (const id of ['student_monthly', 'studio_monthly', 'student_yearly', 'studio_yearly']) {
+    const plan = getPlan(id);
+    assert.ok(plan, `${id} resolves`);
+    assert.equal(plan.id, id, 'the legacy id is preserved on the resolved plan');
+    assert.equal(planAmount(plan, 'NGN'), id.endsWith('_yearly') ? 1990000 : 240000);
+    assert.equal(planAmount(plan, 'USD'), id.endsWith('_yearly') ? 4900 : 699);
+  }
+  const quarterly = getPlan('student_quarterly');
+  assert.ok(quarterly, 'the old quarterly plan still validates');
+  assert.equal(quarterly.days, 90);
+  assert.equal(planAmount(quarterly, 'NGN'), 240000 * 3);
+  assert.equal(planAmount(quarterly, 'USD'), 699 * 3);
 });
 
-test('the international market pays dollars, far above the naira price', () => {
-  assert.equal(planAmount(studentMonthly, 'USD'), 799, 'Student Pass is $7.99 / month');
-  assert.equal(planAmount(studioMonthly, 'USD'), 1999, 'Pro Studio is $19.99 / month');
-  assert.equal(proPriceDisplay(planAmount(studentMonthly, 'USD'), 'USD'), '$7.99');
-  assert.equal(proPriceDisplay(planAmount(studioMonthly, 'USD'), 'USD'), '$19.99');
-  // The dollar table is its own price, not ₦2,000 converted (~$1.50)
-  assert.ok(planAmount(studentMonthly, 'USD') / 100 > (200000 / 100) / NGN_PER_USD * 4);
+test('the naira market charges the modal prices', () => {
+  assert.equal(planAmount(studentMonthly, 'NGN'), 240000, 'Marginalia Pro is ₦2,400 / month');
+  assert.equal(planAmount(studioMonthly, 'NGN'), 240000, 'legacy studio id uses the same Pro price');
+  assert.equal(proPriceDisplay(planAmount(studentMonthly, 'NGN'), 'NGN'), '₦2,400');
+  assert.equal(proPriceDisplay(planAmount(studioMonthly, 'NGN'), 'NGN'), '₦2,400');
+});
+
+test('the international market charges the modal dollar prices', () => {
+  assert.equal(planAmount(studentMonthly, 'USD'), 699, 'Marginalia Pro is $6.99 / month');
+  assert.equal(planAmount(studioMonthly, 'USD'), 699, 'legacy studio id uses the same Pro price');
+  assert.equal(proPriceDisplay(planAmount(studentMonthly, 'USD'), 'USD'), '$6.99');
+  assert.equal(proPriceDisplay(planAmount(studioMonthly, 'USD'), 'USD'), '$6.99');
+  // The dollar table is its own price, not ₦2,400 converted.
+  assert.ok(planAmount(studentMonthly, 'USD') / 100 > 2400 / NGN_PER_USD);
 });
 
 test('the market is chosen from the country, and only one market is ever offered', () => {
@@ -69,22 +82,23 @@ test('the market is chosen from the country, and only one market is ever offered
   assert.equal(currencyForCountry(null), DEFAULT_CURRENCY);
 });
 
-test('longer terms are priced off each tier’s own monthly anchor, in both markets', () => {
+test('monthly and yearly prices match the modal, with quarterly as 3 x monthly', () => {
   for (const currency of ['NGN', 'USD']) {
     assert.equal(planAmount(studentQuarterly, currency), planAmount(studentMonthly, currency) * 3);
-    assert.equal(planAmount(studentYearly, currency), planAmount(studentMonthly, currency) * 10, 'a year is 10 months (2 free)');
     assert.equal(planAmount(studioQuarterly, currency), planAmount(studioMonthly, currency) * 3);
-    assert.equal(planAmount(studioYearly, currency), planAmount(studioMonthly, currency) * 10);
+    assert.equal(planAmount(studioYearly, currency), planAmount(studentYearly, currency));
   }
+  assert.equal(planAmount(studentYearly, 'NGN'), 1990000, '₦19,900 / year');
+  assert.equal(planAmount(studentYearly, 'USD'), 4900, '$49 / year');
   assert.deepEqual(
     PRO_PLANS.map((p) => proPriceDisplay(planAmount(p, 'NGN'), 'NGN')),
-    ['₦2,000', '₦6,000', '₦20,000', '₦5,000', '₦15,000', '₦50,000']
+    ['₦2,400', '₦19,900']
   );
   assert.deepEqual(
     PRO_PLANS.map((p) => proPriceDisplay(planAmount(p, 'USD'), 'USD')),
-    ['$7.99', '$23.97', '$79.90', '$19.99', '$59.97', '$199.90']
+    ['$6.99', '$49']
   );
-  assert.match(studentYearly.note, /2 months free/);
+  assert.match(studentYearly.note, /save/i);
 });
 
 test('every term grants the tier’s monthly allowance, refilled each period', () => {
@@ -94,42 +108,39 @@ test('every term grants the tier’s monthly allowance, refilled each period', (
     assert.equal(plan.summaryCredits, tier.summaryCredits, `${plan.id} grants the monthly summaries`);
     assert.equal(plan.neuralChars, tier.neuralChars, `${plan.id} grants the monthly chars`);
   }
-  assert.deepEqual(PRO_PLANS.map((p) => p.months), [1, 3, 12, 1, 3, 12]);
-  assert.equal(studioMonthly.neuralChars, 100000, 'the studio cap is per month, not per term');
+  assert.equal(studioMonthly.neuralChars, 300000, 'the Pro cap is per month, not per term');
 });
 
-test('tiers carry their own label and monthly allowance', () => {
-  assert.deepEqual(tierAllowance('studio'), { label: 'Pro Studio', summaryCredits: 50, neuralChars: 100000 });
+test('tiers carry the Marginalia Pro label and shared allowance', () => {
+  assert.deepEqual(tierAllowance('studio'), { label: 'Marginalia Pro', summaryCredits: 150, neuralChars: 300000 });
   assert.equal(tierAllowance('free'), null, 'free is not a purchasable tier');
   assert.equal(studioYearly.tier, 'studio');
 });
 
-test('the entry tier is named for the market, not for student status abroad', () => {
-  assert.equal(planTierLabel(studentMonthly, 'NGN'), 'Student Pass');
-  assert.equal(planTierLabel(studentMonthly, 'USD'), 'Reader');
-  assert.equal(planTierLabel(studioYearly, 'NGN'), 'Pro Studio');
-  assert.equal(planTierLabel(studioYearly, 'USD'), 'Pro Studio');
-  assert.deepEqual(tierAllowance('student', 'NGN'), { label: 'Student Pass', summaryCredits: 50, neuralChars: 15000 });
-  assert.deepEqual(tierAllowance('student', 'USD'), { label: 'Reader', summaryCredits: 50, neuralChars: 15000 },
-    'same allowance, different name');
+test('every paid plan is named Marginalia Pro in both markets', () => {
+  assert.equal(planTierLabel(studentMonthly, 'NGN'), 'Marginalia Pro');
+  assert.equal(planTierLabel(studentMonthly, 'USD'), 'Marginalia Pro');
+  assert.equal(planTierLabel(studioYearly, 'NGN'), 'Marginalia Pro');
+  assert.equal(planTierLabel(studioYearly, 'USD'), 'Marginalia Pro');
+  assert.deepEqual(tierAllowance('student', 'NGN'), { label: 'Marginalia Pro', summaryCredits: 150, neuralChars: 300000 });
+  assert.deepEqual(tierAllowance('student', 'USD'), { label: 'Marginalia Pro', summaryCredits: 150, neuralChars: 300000 });
 });
 
 test('unknown plan ids resolve to nothing', () => {
   assert.equal(getPlan('pro_lifetime'), null);
-  assert.equal(getPlan('pro_monthly'), null, 'the single-tier ids are gone');
+  assert.equal(getPlan('enterprise_monthly'), null);
   assert.equal(getPlan(''), null);
   assert.equal(getPlan(undefined), null);
 });
 
-test('each plan shows a USD estimate that does not overstate the cheap plan', () => {
-  assert.equal(NGN_PER_USD, 1332, 'the estimate uses the rate the naira prices were derived from');
-  // Cents below $10 (₦2,000 is ~$1.50, and "$2.00" would be a third more), whole dollars above it
-  assert.equal(proUsdEquivalentDisplay(planAmount(studentMonthly, 'NGN')), '$1.50');
-  assert.equal(proUsdEquivalentDisplay(planAmount(studentQuarterly, 'NGN')), '$4.50');
+test('each plan shows a USD estimate that does not overstate the price', () => {
+  assert.equal(NGN_PER_USD, 1332, 'the estimate uses the configured display rate');
+  assert.equal(proUsdEquivalentDisplay(planAmount(studentMonthly, 'NGN')), '$1.80');
+  assert.equal(proUsdEquivalentDisplay(planAmount(studentQuarterly, 'NGN')), '$5.41');
   assert.equal(proUsdEquivalentDisplay(planAmount(studentYearly, 'NGN')), '$15');
-  assert.equal(proUsdEquivalentDisplay(planAmount(studioMonthly, 'NGN')), '$3.75');
-  assert.equal(proUsdEquivalentDisplay(planAmount(studioQuarterly, 'NGN')), '$11');
-  assert.equal(proUsdEquivalentDisplay(planAmount(studioYearly, 'NGN')), '$38');
+  assert.equal(proUsdEquivalentDisplay(planAmount(studioMonthly, 'NGN')), '$1.80');
+  assert.equal(proUsdEquivalentDisplay(planAmount(studioQuarterly, 'NGN')), '$5.41');
+  assert.equal(proUsdEquivalentDisplay(planAmount(studioYearly, 'NGN')), '$15');
 });
 
 test('the USD estimate is hidden, not invented, when it cannot be computed', () => {
@@ -227,8 +238,8 @@ test('a due refill restores the monthly allowance and moves the anchor', async (
   });
 
   const renewed = await renewProQuota(api, 'user-1', state.row, NOW);
-  assert.equal(renewed.summary_credits_remaining, 50, 'studio summaries per month');
-  assert.equal(renewed.neural_chars_remaining, 100000, 'studio chars per month');
+  assert.equal(renewed.summary_credits_remaining, 150, 'Pro summaries per month (fair-use cap)');
+  assert.equal(renewed.neural_chars_remaining, 300000, 'Pro cloud voice chars per month');
   assert.equal(Date.parse(renewed.pro_quota_resets_at), NOW + 30 * DAY);
   assert.equal(state.updates, 1);
 });
@@ -254,8 +265,8 @@ test('refreshProQuota refills a due account and leaves a current one alone', asy
   });
   const refreshed = await refreshProQuota(due.api, 'user-1', NOW);
   assert.equal(refreshed.error, null);
-  assert.equal(refreshed.profile.summary_credits_remaining, 50, 'refilled to the monthly allowance');
-  assert.equal(refreshed.profile.neural_chars_remaining, 15000);
+  assert.equal(refreshed.profile.summary_credits_remaining, 150, 'refilled to the monthly allowance');
+  assert.equal(refreshed.profile.neural_chars_remaining, 300000);
   assert.equal(due.state.updates, 1);
 
   // Mid-period: the balance is whatever the account has left, untouched
@@ -297,17 +308,18 @@ test('accepts a correctly priced charge for each plan in either currency', () =>
 });
 
 test('rejects a charge whose amount does not match the plan it claims', () => {
-  // Paying the Student Pass price but claiming Pro Studio must not grant the studio quota
-  const decision = evaluateChargeEvent(event({ amount: planAmount(studentMonthly, 'NGN') }, {}, 'studio_monthly', 'NGN'));
+  // Paying the monthly price but claiming the yearly plan must not grant a year
+  const decision = evaluateChargeEvent(event({ amount: planAmount(studentMonthly, 'NGN') }, {}, 'student_yearly', 'NGN'));
   assert.equal(decision.ok, false);
   assert.match(decision.reason, /does not match/);
 });
 
-test('rejects a dollar amount arriving as a naira charge', () => {
-  // $7.99 has to be a $7.99 charge; arriving as NGN it is not ₦2,000 and buys nothing
-  const decision = evaluateChargeEvent(event({ amount: 799 }, {}, 'student_monthly', 'NGN'));
-  assert.equal(decision.ok, false);
-  assert.match(decision.reason, /does not match/);
+test('rejects the old prices and wrong-currency amounts', () => {
+  assert.equal(evaluateChargeEvent(event({ amount: 200000 }, {}, 'student_monthly', 'NGN')).ok, false, 'old ₦2,000 monthly rejected');
+  assert.equal(evaluateChargeEvent(event({ amount: 2000000 }, {}, 'student_yearly', 'NGN')).ok, false, 'old ₦20,000 yearly rejected');
+  assert.equal(evaluateChargeEvent(event({ amount: 799 }, {}, 'student_monthly', 'NGN')).ok, false, 'old $7.99 sent as naira rejected');
+  assert.equal(evaluateChargeEvent(event({ amount: 799 }, {}, 'student_monthly', 'USD')).ok, false, 'old $7.99 monthly rejected');
+  assert.equal(evaluateChargeEvent(event({ amount: 7990 }, {}, 'student_yearly', 'USD')).ok, false, 'old $79.90 yearly rejected');
 });
 
 test('rejects a currency the plans are not sold in', () => {
@@ -354,21 +366,14 @@ test('GET /api/paystack-init lists every plan with its price, tier and allowance
   assert.equal(r.statusCode, 200);
   assert.equal(r.body.currency, 'NGN', 'no geo header → home market');
   assert.equal(r.body.country, null);
-  assert.equal(r.body.default_plan, 'student_monthly');
-  assert.deepEqual(r.body.plans.map((p) => p.id), [
-    'student_monthly', 'student_quarterly', 'student_yearly',
-    'studio_monthly', 'studio_quarterly', 'studio_yearly'
-  ]);
-  assert.deepEqual(r.body.plans.map((p) => p.tier_label),
-    ['Student Pass', 'Student Pass', 'Student Pass', 'Pro Studio', 'Pro Studio', 'Pro Studio']);
-  assert.deepEqual(r.body.plans.map((p) => p.amount_display),
-    ['₦2,000', '₦6,000', '₦20,000', '₦5,000', '₦15,000', '₦50,000']);
-  assert.deepEqual(r.body.plans.map((p) => p.amount_usd_display),
-    ['$1.50', '$4.50', '$15', '$3.75', '$11', '$38']);
-  assert.deepEqual(r.body.plans.map((p) => p.days), [30, 90, 365, 30, 90, 365]);
+  assert.equal(r.body.default_plan, 'pro_monthly');
+  assert.deepEqual(r.body.plans.map((p) => p.id), ['pro_monthly', 'pro_yearly']);
+  assert.deepEqual(r.body.plans.map((p) => p.tier_label), ['Marginalia Pro', 'Marginalia Pro']);
+  assert.deepEqual(r.body.plans.map((p) => p.amount_display), ['₦2,400', '₦19,900']);
+  assert.deepEqual(r.body.plans.map((p) => p.amount_usd_display), ['$1.80', '$15']);
+  assert.deepEqual(r.body.plans.map((p) => p.days), [30, 365]);
   assert.deepEqual(r.body.plans.map((p) => [p.summary_credits, p.neural_chars]), [
-    [50, 15000], [50, 15000], [50, 15000],
-    [50, 100000], [50, 100000], [50, 100000]
+    [150, 300000], [150, 300000]
   ]);
   assert.equal(r.body.usd_rate, NGN_PER_USD);
 });
@@ -380,21 +385,18 @@ test('a visitor outside Nigeria sees only dollar prices', async () => {
   assert.equal(r.statusCode, 200);
   assert.equal(r.body.currency, 'USD');
   assert.equal(r.body.country, 'US');
-  assert.deepEqual(r.body.plans.map((p) => p.amount), [799, 2397, 7990, 1999, 5997, 19990]);
-  assert.deepEqual(r.body.plans.map((p) => p.amount_display),
-    ['$7.99', '$23.97', '$79.90', '$19.99', '$59.97', '$199.90']);
-  assert.deepEqual(r.body.plans.map((p) => p.amount_usd_display), [null, null, null, null, null, null],
+  assert.deepEqual(r.body.plans.map((p) => p.amount), [699, 4900]);
+  assert.deepEqual(r.body.plans.map((p) => p.amount_display), ['$6.99', '$49']);
+  assert.deepEqual(r.body.plans.map((p) => p.amount_usd_display), [null, null],
     'a dollar price needs no dollar estimate beside it');
-  assert.deepEqual(r.body.plans.map((p) => p.tier_label),
-    ['Reader', 'Reader', 'Reader', 'Pro Studio', 'Pro Studio', 'Pro Studio'],
-    'the entry tier is not called Student Pass outside Nigeria');
+  assert.deepEqual(r.body.plans.map((p) => p.tier_label), ['Marginalia Pro', 'Marginalia Pro']);
 });
 
 test('a Nigerian visitor is offered naira even behind another proxy', async () => {
   const r = res();
   await initHandler({ method: 'GET', headers: { 'cf-ipcountry': 'NG' } }, r);
   assert.equal(r.body.currency, 'NGN');
-  assert.equal(r.body.plans[0].amount_display, '₦2,000');
+  assert.equal(r.body.plans[0].amount_display, '₦2,400');
 });
 
 test('POST rejects an unknown plan before touching Paystack', async () => {
@@ -595,8 +597,8 @@ test('a paid charge creates the profile row a brand-new account does not have ye
   assert.equal(db.state.row.tier, 'pro');
   assert.equal(db.state.row.pro_tier, 'student');
   assert.equal(db.state.row.last_payment_reference, 'ref_new');
-  assert.equal(db.state.row.summary_credits_remaining, 50, 'the tier allowance is seeded, not added');
-  assert.equal(db.state.row.neural_chars_remaining, 15000);
+  assert.equal(db.state.row.summary_credits_remaining, 150, 'the Pro allowance is seeded, not added');
+  assert.equal(db.state.row.neural_chars_remaining, 300000);
   assert.equal(db.state.row.pro_expires_at, '2026-12-13T10:00:00.000Z');
   assert.equal(db.state.row.pro_quota_resets_at, '2026-12-13T10:00:00.000Z', 'one month, then refills');
 });
@@ -614,7 +616,7 @@ test('a purchase upgrades an existing free profile', async () => {
   assert.equal(result.applied, true);
   assert.equal(db.state.row.tier, 'pro');
   assert.equal(db.state.row.pro_tier, 'studio');
-  assert.equal(db.state.row.neural_chars_remaining, 100000);
+  assert.equal(db.state.row.neural_chars_remaining, 300000);
   assert.equal(db.state.row.pro_expires_at, '2027-11-13T10:00:00.000Z');
 });
 

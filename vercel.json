@@ -36,10 +36,6 @@
     {
       "source": "/p/:token",
       "destination": "/api/pack"
-    },
-    {
-      "source": "/.well-known/apple-developer-merchantid-domain-association",
-      "destination": "/api/apple-pay-verification"
     }
   ],
   "headers": [
@@ -49,6 +45,10 @@
         {
           "key": "Content-Type",
           "value": "text/plain"
+        },
+        {
+          "key": "Content-Disposition",
+          "value": "inline"
         }
       ]
     },
@@ -75,6 +75,10 @@
         {
           "key": "X-Content-Type-Options",
           "value": "nosniff"
+        },
+        {
+          "key": "Strict-Transport-Security",
+          "value": "max-age=31536000"
         },
         {
           "key": "Referrer-Policy",

@@ -101,6 +101,7 @@ async function synthOpenAIChatAudio({ text, voice, apiKey, model }) {
       'Authorization': `Bearer ${apiKey}`,
       'Content-Type': 'application/json'
     },
+    signal: AbortSignal.timeout(45_000),
     body: JSON.stringify({
       model,
       modalities: ['text', 'audio'],
@@ -170,6 +171,7 @@ async function synthOpenAI({ text, voiceId, speed, customKey }) {
       'Authorization': `Bearer ${apiKey}`,
       'Content-Type': 'application/json'
     },
+    signal: AbortSignal.timeout(45_000),
     body: JSON.stringify({
       model,
       input: text,
@@ -201,6 +203,7 @@ async function synthElevenLabs({ text, voiceId, customKey }) {
     {
       method: 'POST',
       headers: { 'xi-api-key': apiKey, 'Content-Type': 'application/json', 'Accept': 'audio/mpeg' },
+      signal: AbortSignal.timeout(45_000),
       body: JSON.stringify({
         text,
         model_id: model,
@@ -230,6 +233,7 @@ async function synthGoogle({ text, voiceId, speed }) {
   const response = await fetch(`https://texttospeech.googleapis.com/v1/text:synthesize?key=${apiKey}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal: AbortSignal.timeout(45_000),
     body: JSON.stringify({
       input: { text },
       voice: { languageCode: 'en-US', name: voiceId || 'en-US-Journey-F' },
@@ -636,6 +640,10 @@ export default async function handler(req, res) {
     });
 
   } catch (err) {
+    if (err?.name === 'AbortError' || err?.name === 'TimeoutError') {
+      console.error('TTS timeout:', err?.message);
+      return res.status(504).json({ error: 'The voice provider took too long to respond. Please try again.' });
+    }
     console.error('TTS error:', err);
     return res.status(err.status || 500).json({
       error: err.message || 'Internal server error generating audio',
